@@ -1,7 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
-import { WITHDRAWAL_KYC_THRESHOLD } from "@/lib/money";
 import { verifyPassword } from "@/lib/auth/password";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -10,12 +9,6 @@ type Tx = Prisma.TransactionClient;
 export class InsufficientBalanceError extends Error {
   constructor() {
     super("Insufficient balance");
-  }
-}
-
-export class KycRequiredError extends Error {
-  constructor() {
-    super("CNIC/KYC verification is required before withdrawing this amount");
   }
 }
 
@@ -44,13 +37,27 @@ export class PinRateLimitError extends Error {
 // Matches and TDM Challenger modules for entry fees / wager escrow.
 // ---------------------------------------------------------------------------
 
+/**
+ * The balance check and the decrement must be a SINGLE atomic operation, not
+ * a read-then-write — otherwise two concurrent debits (a double-click, two
+ * browser tabs, a retried request) can both read the same pre-debit balance,
+ * both pass the check, and both decrement, driving the wallet negative. The
+ * `realBalance: { gte: amount }` condition is evaluated by Postgres as part
+ * of the same UPDATE that does the decrement, so a concurrent second
+ * transaction is forced to re-evaluate it against the already-decremented
+ * value (via the row lock the first UPDATE holds) instead of stale data.
+ */
 export async function debitReal(tx: Tx, userId: string, amount: number) {
-  const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
-  if (wallet.realBalance < amount) throw new InsufficientBalanceError();
-  return tx.wallet.update({
-    where: { userId },
+  const result = await tx.wallet.updateMany({
+    where: { userId, realBalance: { gte: amount } },
     data: { realBalance: { decrement: amount } },
   });
+  if (result.count === 0) {
+    const wallet = await tx.wallet.findUnique({ where: { userId } });
+    if (!wallet) throw new Error("Wallet not found");
+    throw new InsufficientBalanceError();
+  }
+  return tx.wallet.findUniqueOrThrow({ where: { userId } });
 }
 
 export async function creditReal(tx: Tx, userId: string, amount: number) {
@@ -69,21 +76,34 @@ export async function moveRealToEscrow(tx: Tx, userId: string, amount: number) {
   });
 }
 
-/** Refunds locked funds back to spendable balance (rejected withdrawal, deleted TDM challenge, cancelled match). */
+/**
+ * Refunds locked funds back to spendable balance (rejected withdrawal,
+ * deleted TDM challenge, cancelled match). Same atomic-conditional pattern as
+ * debitReal — the escrow decrement can never take a wallet's escrowBalance
+ * negative, even if this were ever (mistakenly, or via a race) invoked twice
+ * for the same hold.
+ */
 export async function releaseEscrowToReal(tx: Tx, userId: string, amount: number) {
-  await tx.wallet.update({
-    where: { userId },
+  const result = await tx.wallet.updateMany({
+    where: { userId, escrowBalance: { gte: amount } },
     data: { escrowBalance: { decrement: amount } },
   });
+  if (result.count === 0) {
+    throw new Error(`Escrow release mismatch for user ${userId}: refusing to release more than is held`);
+  }
   return creditReal(tx, userId, amount);
 }
 
 /** Finalizes locked funds leaving this user's wallet entirely (approved withdrawal, lost wager). */
 export async function removeFromEscrow(tx: Tx, userId: string, amount: number) {
-  return tx.wallet.update({
-    where: { userId },
+  const result = await tx.wallet.updateMany({
+    where: { userId, escrowBalance: { gte: amount } },
     data: { escrowBalance: { decrement: amount } },
   });
+  if (result.count === 0) {
+    throw new Error(`Escrow removal mismatch for user ${userId}: refusing to remove more than is held`);
+  }
+  return tx.wallet.findUniqueOrThrow({ where: { userId } });
 }
 
 export async function writeAudit(
@@ -132,19 +152,12 @@ export async function reviewDeposit(params: {
   note?: string;
 }) {
   return prisma.$transaction(async (tx) => {
-    const record = await tx.transaction.findUniqueOrThrow({ where: { id: params.transactionId } });
-    if (record.type !== "DEPOSIT" || record.status !== "PENDING") {
-      throw new Error("This deposit is not pending review");
-    }
-
-    const walletBefore = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
-
-    if (params.decision === "APPROVED") {
-      await creditReal(tx, record.userId, record.amount);
-    }
-
-    const updated = await tx.transaction.update({
-      where: { id: record.id },
+    // Atomically claim the PENDING row before touching any money — if this
+    // deposit was already reviewed (including by a concurrent duplicate
+    // request, e.g. a double-click), `count` comes back 0 and we abort
+    // before ever crediting the wallet a second time.
+    const claim = await tx.transaction.updateMany({
+      where: { id: params.transactionId, type: "DEPOSIT", status: "PENDING" },
       data: {
         status: params.decision,
         reviewedByAdminId: params.adminId,
@@ -152,6 +165,16 @@ export async function reviewDeposit(params: {
         note: params.note,
       },
     });
+    if (claim.count === 0) {
+      throw new Error("This deposit is not pending review");
+    }
+
+    const record = await tx.transaction.findUniqueOrThrow({ where: { id: params.transactionId } });
+    const walletBefore = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
+
+    if (params.decision === "APPROVED") {
+      await creditReal(tx, record.userId, record.amount);
+    }
 
     const walletAfter = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
 
@@ -165,7 +188,7 @@ export async function reviewDeposit(params: {
       note: params.note,
     });
 
-    return updated;
+    return record;
   });
 }
 
@@ -173,14 +196,6 @@ export async function reviewDeposit(params: {
 // Withdrawal workflow — funds are held in escrow from request time (not
 // approval time) so a user can't double-spend a pending withdrawal.
 // ---------------------------------------------------------------------------
-
-export async function getCumulativeApprovedWithdrawals(userId: string): Promise<number> {
-  const result = await prisma.transaction.aggregate({
-    where: { userId, type: "WITHDRAWAL", status: "APPROVED" },
-    _sum: { amount: true },
-  });
-  return result._sum.amount ?? 0;
-}
 
 export async function requestWithdrawal(params: { userId: string; amount: number; pin: string }) {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: params.userId } });
@@ -193,12 +208,6 @@ export async function requestWithdrawal(params: { userId: string; amount: number
 
   const validPin = await verifyPassword(params.pin, user.withdrawalPinHash);
   if (!validPin) throw new InvalidPinError();
-
-  const cumulative = await getCumulativeApprovedWithdrawals(params.userId);
-
-  if (cumulative + params.amount > WITHDRAWAL_KYC_THRESHOLD && user.kycStatus !== "APPROVED") {
-    throw new KycRequiredError();
-  }
 
   return prisma.$transaction(async (tx) => {
     await moveRealToEscrow(tx, params.userId, params.amount);
@@ -220,21 +229,11 @@ export async function reviewWithdrawal(params: {
   note?: string;
 }) {
   return prisma.$transaction(async (tx) => {
-    const record = await tx.transaction.findUniqueOrThrow({ where: { id: params.transactionId } });
-    if (record.type !== "WITHDRAWAL" || record.status !== "PENDING") {
-      throw new Error("This withdrawal is not pending review");
-    }
-
-    const walletBefore = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
-
-    if (params.decision === "APPROVED") {
-      await removeFromEscrow(tx, record.userId, record.amount);
-    } else {
-      await releaseEscrowToReal(tx, record.userId, record.amount);
-    }
-
-    const updated = await tx.transaction.update({
-      where: { id: record.id },
+    // Same atomic-claim-first pattern as reviewDeposit — otherwise a
+    // double-reject could call releaseEscrowToReal twice and double-credit
+    // the user's real balance.
+    const claim = await tx.transaction.updateMany({
+      where: { id: params.transactionId, type: "WITHDRAWAL", status: "PENDING" },
       data: {
         status: params.decision,
         reviewedByAdminId: params.adminId,
@@ -242,6 +241,18 @@ export async function reviewWithdrawal(params: {
         note: params.note,
       },
     });
+    if (claim.count === 0) {
+      throw new Error("This withdrawal is not pending review");
+    }
+
+    const record = await tx.transaction.findUniqueOrThrow({ where: { id: params.transactionId } });
+    const walletBefore = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
+
+    if (params.decision === "APPROVED") {
+      await removeFromEscrow(tx, record.userId, record.amount);
+    } else {
+      await releaseEscrowToReal(tx, record.userId, record.amount);
+    }
 
     const walletAfter = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
 
@@ -255,7 +266,7 @@ export async function reviewWithdrawal(params: {
       note: params.note,
     });
 
-    return updated;
+    return record;
   });
 }
 

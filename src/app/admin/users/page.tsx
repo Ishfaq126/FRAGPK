@@ -50,7 +50,6 @@ export default async function AdminUsersPage({
                 <TableHead>Phone</TableHead>
                 <TableHead>PUBG UID</TableHead>
                 <TableHead>Role</TableHead>
-                <TableHead>KYC</TableHead>
                 <TableHead>Status</TableHead>
               </TableRow>
             </TableHeader>
@@ -66,20 +65,6 @@ export default async function AdminUsersPage({
                   <TableCell className="text-muted-foreground">{u.pubgUid}</TableCell>
                   <TableCell>
                     <Badge variant="outline">{u.role}</Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Badge
-                      variant="outline"
-                      className={
-                        u.kycStatus === "PENDING"
-                          ? "border-gold/40 text-gold"
-                          : u.kycStatus === "APPROVED"
-                            ? "border-win/40 text-win"
-                            : ""
-                      }
-                    >
-                      {u.kycStatus}
-                    </Badge>
                   </TableCell>
                   <TableCell>
                     {u.isBanned ? <Badge variant="outline" className="border-loss/40 text-loss">Banned</Badge> : "Active"}

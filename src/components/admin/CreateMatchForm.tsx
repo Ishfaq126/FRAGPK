@@ -165,7 +165,7 @@ export function CreateMatchForm() {
 
       <div className="grid grid-cols-2 gap-4">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="startTime">Start time</Label>
+          <Label htmlFor="startTime">Start time (PKT)</Label>
           <Input id="startTime" name="startTime" type="datetime-local" required />
         </div>
         <div className="flex flex-col gap-1.5">

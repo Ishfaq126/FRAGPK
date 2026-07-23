@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/dal";
-import { createChallenge } from "@/lib/tdm";
+import { createChallenge, TdmActionError } from "@/lib/tdm";
 import { InsufficientBalanceError } from "@/lib/escrow";
 import { createChallengeSchema } from "@/lib/validators/tdm";
 
@@ -19,11 +19,15 @@ export async function POST(request: Request) {
       creatorId: user.id,
       teamSize: parsed.data.teamSize,
       wagerAmount: parsed.data.wagerAmount,
+      teamId: parsed.data.teamId,
     });
     return NextResponse.json({ ok: true, challenge }, { status: 201 });
   } catch (err) {
     if (err instanceof InsufficientBalanceError) {
       return NextResponse.json({ error: "Insufficient balance to cover the wager" }, { status: 400 });
+    }
+    if (err instanceof TdmActionError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
     }
     console.error("tdm create error", err);
     return NextResponse.json({ error: "Something went wrong" }, { status: 500 });

@@ -7,6 +7,11 @@ export const createChallengeSchema = z.object({
     .number()
     .int()
     .min(TDM_MIN_WAGER, `Minimum wager is Rs ${TDM_MIN_WAGER}`),
+  teamId: z.string().min(1).optional(),
+});
+
+export const acceptChallengeSchema = z.object({
+  teamId: z.string().min(1).optional(),
 });
 
 export const submitTdmResultSchema = z.object({

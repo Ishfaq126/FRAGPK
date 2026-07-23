@@ -16,7 +16,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { formatPKR, WITHDRAWAL_KYC_THRESHOLD } from "@/lib/money";
+import { formatPKR } from "@/lib/money";
 
 export function WithdrawModal({
   realBalance,
@@ -44,11 +44,7 @@ export function WithdrawModal({
     setPending(false);
 
     if (!res.ok) {
-      if (data.code === "KYC_REQUIRED") {
-        toast.error("CNIC/KYC verification required for withdrawals over " + formatPKR(WITHDRAWAL_KYC_THRESHOLD));
-      } else {
-        toast.error(data.error ?? "Withdrawal request failed");
-      }
+      toast.error(data.error ?? "Withdrawal request failed");
       return;
     }
 
@@ -66,8 +62,7 @@ export function WithdrawModal({
         <DialogHeader>
           <DialogTitle>Withdraw funds</DialogTitle>
           <DialogDescription>
-            Withdrawals over {formatPKR(WITHDRAWAL_KYC_THRESHOLD)} (cumulative) require
-            CNIC/KYC verification. Funds are held until an admin approves.
+            Funds are held in escrow until an admin approves your request.
           </DialogDescription>
         </DialogHeader>
 

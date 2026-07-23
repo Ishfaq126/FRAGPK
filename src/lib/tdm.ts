@@ -14,12 +14,9 @@ export class TdmActionError extends Error {}
 
 type Tx = Prisma.TransactionClient;
 
-/**
- * v1 simplification: every TDM participant plays as the sole member/captain
- * of their own Team, regardless of the challenge's declared teamSize. Real
- * squad-vs-squad assembly (recruiting teammates before challenging) is a
- * fast-follow once the LFG board can hand off a roster into a Team.
- */
+const TDM_TEAM_CAPACITY: Record<string, number> = { ONE_V_ONE: 1, TWO_V_TWO: 2, FOUR_V_FOUR: 4 };
+
+/** Used when a player enters solo (no existing squad picked) — a 1-member team of just themself. */
 async function ensureSoloTeam(tx: Tx, userId: string) {
   return tx.team.create({
     data: {
@@ -27,17 +24,89 @@ async function ensureSoloTeam(tx: Tx, userId: string) {
       captainId: userId,
       members: { create: { userId, isCaptain: true } },
     },
+    include: { members: true },
   });
+}
+
+/**
+ * Reuses an existing squad (formed via "My Squads" or the LFG board) as one
+ * side of a 2v2/4v4 challenge — only the captain can commit their squad, and
+ * its member count must exactly match the challenge's declared team size.
+ */
+async function useExistingTeamForEntry(
+  tx: Tx,
+  userId: string,
+  teamSize: "ONE_V_ONE" | "TWO_V_TWO" | "FOUR_V_FOUR",
+  teamId: string
+) {
+  const requiredSize = TDM_TEAM_CAPACITY[teamSize];
+  const team = await tx.team.findUniqueOrThrow({ where: { id: teamId }, include: { members: true } });
+  if (team.captainId !== userId) {
+    throw new TdmActionError("Only the squad captain can enter it into a challenge");
+  }
+  if (team.members.length !== requiredSize) {
+    throw new TdmActionError(
+      `This challenge needs exactly ${requiredSize} player(s) — your squad has ${team.members.length}`
+    );
+  }
+  return team;
+}
+
+async function resolveTeamForEntry(
+  tx: Tx,
+  userId: string,
+  teamSize: "ONE_V_ONE" | "TWO_V_TWO" | "FOUR_V_FOUR",
+  teamId: string | undefined
+) {
+  if (teamId) return useExistingTeamForEntry(tx, userId, teamSize, teamId);
+  if (TDM_TEAM_CAPACITY[teamSize] !== 1) {
+    throw new TdmActionError(`Select a squad with exactly ${TDM_TEAM_CAPACITY[teamSize]} players for this challenge`);
+  }
+  return ensureSoloTeam(tx, userId);
+}
+
+/** Splits the wager evenly across every member of the team, escrowing each individually (remainder to the first member). */
+async function escrowTeamWager(tx: Tx, team: { id: string; members: { userId: string }[] }, wagerAmount: number) {
+  const base = Math.floor(wagerAmount / team.members.length);
+  let remainder = wagerAmount - base * team.members.length;
+  for (const m of team.members) {
+    const share = base + (remainder > 0 ? 1 : 0);
+    if (remainder > 0) remainder--;
+    await moveRealToEscrow(tx, m.userId, share);
+    await tx.teamMember.update({
+      where: { teamId_userId: { teamId: team.id, userId: m.userId } },
+      data: { feeShare: share },
+    });
+  }
+}
+
+/** The reverse of escrowTeamWager — refunds each member their own escrowed share. */
+async function refundTeamWager(tx: Tx, teamId: string) {
+  const members = await tx.teamMember.findMany({ where: { teamId } });
+  for (const m of members) {
+    await releaseEscrowToReal(tx, m.userId, m.feeShare);
+  }
+}
+
+async function isChallengeParticipant(
+  client: Tx | typeof prisma,
+  challenge: { creatorTeamId: string; acceptedByTeamId: string | null },
+  userId: string
+): Promise<boolean> {
+  const teamIds = [challenge.creatorTeamId, challenge.acceptedByTeamId].filter(Boolean) as string[];
+  const membership = await client.teamMember.findFirst({ where: { teamId: { in: teamIds }, userId } });
+  return !!membership;
 }
 
 export async function createChallenge(params: {
   creatorId: string;
   teamSize: "ONE_V_ONE" | "TWO_V_TWO" | "FOUR_V_FOUR";
   wagerAmount: number;
+  teamId?: string;
 }) {
   return prisma.$transaction(async (tx) => {
-    const team = await ensureSoloTeam(tx, params.creatorId);
-    await moveRealToEscrow(tx, params.creatorId, params.wagerAmount);
+    const team = await resolveTeamForEntry(tx, params.creatorId, params.teamSize, params.teamId);
+    await escrowTeamWager(tx, team, params.wagerAmount);
 
     return tx.tdmChallenge.create({
       data: {
@@ -52,13 +121,13 @@ export async function createChallenge(params: {
 }
 
 /**
- * Atomic conditional update + dual escrow in one transaction: if the
- * accepter's balance is insufficient, `moveRealToEscrow` throws and the
- * whole transaction (including the OPEN->ACCEPTED flip) rolls back, so the
- * challenge is never left half-escrowed. Once both sides are locked in, the
- * challenge drops into the same unclaimed pool freelancers pull matches from.
+ * Atomic conditional update + dual escrow in one transaction: if any member's
+ * balance is insufficient, the whole transaction (including the OPEN->ACCEPTED
+ * flip) rolls back, so the challenge is never left half-escrowed. Once both
+ * sides are locked in, the challenge drops into the same unclaimed pool
+ * freelancers pull matches from.
  */
-export async function acceptChallenge(challengeId: string, accepterId: string) {
+export async function acceptChallenge(challengeId: string, accepterId: string, teamId?: string) {
   return prisma.$transaction(async (tx) => {
     const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: challengeId } });
     if (challenge.creatorId === accepterId) {
@@ -73,8 +142,8 @@ export async function acceptChallenge(challengeId: string, accepterId: string) {
       throw new TdmActionError("This challenge is no longer open");
     }
 
-    const team = await ensureSoloTeam(tx, accepterId);
-    await moveRealToEscrow(tx, accepterId, challenge.wagerAmount);
+    const team = await resolveTeamForEntry(tx, accepterId, challenge.teamSize, teamId);
+    await escrowTeamWager(tx, team, challenge.wagerAmount);
 
     return tx.tdmChallenge.update({
       where: { id: challengeId },
@@ -98,7 +167,7 @@ export async function deleteChallenge(challengeId: string, userId: string) {
       throw new TdmActionError("This challenge has already been accepted and can no longer be deleted");
     }
 
-    await releaseEscrowToReal(tx, challenge.creatorId, challenge.wagerAmount);
+    await refundTeamWager(tx, challenge.creatorTeamId);
     return tx.tdmChallenge.findUniqueOrThrow({ where: { id: challengeId } });
   });
 }
@@ -192,21 +261,11 @@ export async function reviewTdmResult(params: {
   note?: string;
 }) {
   return prisma.$transaction(async (tx) => {
-    const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
-    if (challenge.status !== "PENDING_REVIEW") {
-      throw new TdmActionError("This challenge has no pending result submission");
-    }
-
     if (params.decision === "REJECTED") {
-      await tx.tdmDispute.create({
-        data: {
-          tdmChallengeId: challenge.id,
-          raisedById: params.adminId,
-          reason: params.note ?? "Admin rejected the submitted result",
-        },
-      });
-      return tx.tdmChallenge.update({
-        where: { id: challenge.id },
+      // Atomically claim the review before creating the dispute — otherwise
+      // a double-click could open two dispute records for the same result.
+      const claim = await tx.tdmChallenge.updateMany({
+        where: { id: params.challengeId, status: "PENDING_REVIEW", adminApprovalStatus: "PENDING" },
         data: {
           status: "DISPUTED",
           adminApprovalStatus: "REJECTED",
@@ -215,11 +274,25 @@ export async function reviewTdmResult(params: {
           reviewedAt: new Date(),
         },
       });
+      if (claim.count === 0) {
+        throw new TdmActionError("This challenge has no pending result submission");
+      }
+      const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
+      await tx.tdmDispute.create({
+        data: {
+          tdmChallengeId: challenge.id,
+          raisedById: params.adminId,
+          reason: params.note ?? "Admin rejected the submitted result",
+        },
+      });
+      return challenge;
     }
 
-    const resolved = await payoutTdmChallenge(tx, challenge, challenge.proposedWinnerTeamId!);
-    return tx.tdmChallenge.update({
-      where: { id: resolved.id },
+    // Claim the review first (outer guard, gives a clean "already reviewed"
+    // error) — payoutTdmChallenge below has its own authoritative claim on
+    // the challenge itself, so money can never move twice either way.
+    const claim = await tx.tdmChallenge.updateMany({
+      where: { id: params.challengeId, status: "PENDING_REVIEW", adminApprovalStatus: "PENDING" },
       data: {
         adminApprovalStatus: "APPROVED",
         adminReviewedById: params.adminId,
@@ -227,10 +300,39 @@ export async function reviewTdmResult(params: {
         reviewedAt: new Date(),
       },
     });
+    if (claim.count === 0) {
+      throw new TdmActionError("This challenge has no pending result submission");
+    }
+
+    const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
+    return payoutTdmChallenge(tx, challenge, challenge.proposedWinnerTeamId!);
   });
 }
 
-async function payoutTdmChallenge(tx: Tx, challenge: { id: string; creatorTeamId: string; acceptedByTeamId: string | null; wagerAmount: number }, winnerTeamId: string) {
+/**
+ * The single authoritative money-moving step for a TDM challenge — reached
+ * from two different callers (a freelancer's approved result, or an admin's
+ * dispute resolution). The atomic claim at the top guarantees this challenge
+ * can be paid out exactly once no matter which caller gets here first, or
+ * how many times either is invoked concurrently/accidentally.
+ */
+async function payoutTdmChallenge(
+  tx: Tx,
+  challenge: { id: string; creatorTeamId: string; acceptedByTeamId: string | null; wagerAmount: number },
+  winnerTeamId: string
+) {
+  if (![challenge.creatorTeamId, challenge.acceptedByTeamId].includes(winnerTeamId)) {
+    throw new TdmActionError("Winner must be one of the two participating teams");
+  }
+
+  const claimed = await tx.tdmChallenge.updateMany({
+    where: { id: challenge.id, status: { not: "COMPLETED" } },
+    data: { status: "COMPLETED", winnerTeamId, resolvedAt: new Date() },
+  });
+  if (claimed.count === 0) {
+    throw new TdmActionError("This challenge has already been resolved and paid out");
+  }
+
   const loserTeamId = winnerTeamId === challenge.creatorTeamId ? challenge.acceptedByTeamId! : challenge.creatorTeamId;
 
   const [winnerMembers, loserMembers] = await Promise.all([
@@ -238,9 +340,13 @@ async function payoutTdmChallenge(tx: Tx, challenge: { id: string; creatorTeamId
     tx.teamMember.findMany({ where: { teamId: loserTeamId } }),
   ]);
 
-  const loserShare = Math.floor(challenge.wagerAmount / loserMembers.length);
+  // Remove exactly what was actually escrowed for each member (their own
+  // `feeShare` from escrowTeamWager) rather than a freshly recomputed equal
+  // split — the wager doesn't always divide evenly, so re-deriving an even
+  // split here would remove the wrong amount from whichever member absorbed
+  // the remainder, leaving stale "dust" in their escrow balance forever.
   for (const m of loserMembers) {
-    await removeFromEscrow(tx, m.userId, loserShare);
+    await removeFromEscrow(tx, m.userId, m.feeShare);
   }
 
   // Platform keeps a cut of the combined pot; the rest is split among the
@@ -252,7 +358,7 @@ async function payoutTdmChallenge(tx: Tx, challenge: { id: string; creatorTeamId
   const payoutPot = totalPot - platformFee;
   const winnerShare = Math.floor(payoutPot / winnerMembers.length);
   for (const m of winnerMembers) {
-    await removeFromEscrow(tx, m.userId, Math.floor(challenge.wagerAmount / winnerMembers.length));
+    await removeFromEscrow(tx, m.userId, m.feeShare);
     await creditReal(tx, m.userId, winnerShare);
     await tx.transaction.create({
       data: {
@@ -265,25 +371,19 @@ async function payoutTdmChallenge(tx: Tx, challenge: { id: string; creatorTeamId
     });
   }
 
-  return tx.tdmChallenge.update({
-    where: { id: challenge.id },
-    data: { status: "COMPLETED", winnerTeamId, resolvedAt: new Date() },
-  });
+  return tx.tdmChallenge.findUniqueOrThrow({ where: { id: challenge.id } });
 }
 
-/** Lets either participant flag a stuck or disputed result (e.g. they disagree with the freelancer's submission). */
+/** Lets any member of either side flag a stuck or disputed result (e.g. they disagree with the freelancer's submission). */
 export async function raiseDispute(params: { challengeId: string; raisedById: string; reason: string }) {
   return prisma.$transaction(async (tx) => {
     const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
     if (!["ROOM_SET", "PENDING_REVIEW"].includes(challenge.status)) {
       throw new TdmActionError("This challenge is not in a disputable state");
     }
-    const isParticipant =
-      challenge.creatorId === params.raisedById ||
-      (challenge.acceptedByTeamId &&
-        (await tx.team.findUnique({ where: { id: challenge.acceptedByTeamId } }))?.captainId ===
-          params.raisedById);
-    if (!isParticipant) throw new TdmActionError("You are not part of this challenge");
+    if (!(await isChallengeParticipant(tx, challenge, params.raisedById))) {
+      throw new TdmActionError("You are not part of this challenge");
+    }
 
     await tx.tdmDispute.create({
       data: { tdmChallengeId: challenge.id, raisedById: params.raisedById, reason: params.reason },
@@ -292,16 +392,22 @@ export async function raiseDispute(params: { challengeId: string; raisedById: st
   });
 }
 
-/** v1 teams are solo, so "team display name" is just its captain's IGN. */
+/** Team display name — captain's IGN, plus a member count for squads bigger than one. */
 export async function getTeamCaptains(teamIds: string[]) {
   const teams = await prisma.team.findMany({
     where: { id: { in: teamIds } },
     include: { members: { include: { user: { select: { id: true, pubgIgn: true } } } } },
   });
-  const map = new Map<string, { userId: string; pubgIgn: string }>();
+  const map = new Map<string, { userId: string; pubgIgn: string; memberCount: number }>();
   for (const team of teams) {
     const captain = team.members.find((m) => m.userId === team.captainId) ?? team.members[0];
-    if (captain) map.set(team.id, { userId: captain.user.id, pubgIgn: captain.user.pubgIgn });
+    if (captain) {
+      map.set(team.id, {
+        userId: captain.user.id,
+        pubgIgn: captain.user.pubgIgn,
+        memberCount: team.members.length,
+      });
+    }
   }
   return map;
 }
@@ -313,9 +419,16 @@ export async function resolveDispute(params: {
   resolutionNote?: string;
 }) {
   return prisma.$transaction(async (tx) => {
-    const dispute = await tx.tdmDispute.findUniqueOrThrow({ where: { id: params.disputeId } });
-    if (dispute.status === "RESOLVED") throw new TdmActionError("This dispute is already resolved");
+    // Outer guard on the dispute record itself (payoutTdmChallenge's own
+    // atomic claim on the challenge is the real money-safety net, but this
+    // gives a clean "already resolved" error without even reaching it).
+    const claim = await tx.tdmDispute.updateMany({
+      where: { id: params.disputeId, status: { not: "RESOLVED" } },
+      data: { status: "RESOLVED" },
+    });
+    if (claim.count === 0) throw new TdmActionError("This dispute is already resolved");
 
+    const dispute = await tx.tdmDispute.findUniqueOrThrow({ where: { id: params.disputeId } });
     const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: dispute.tdmChallengeId } });
     const resolved = await payoutTdmChallenge(tx, challenge, params.winnerTeamId);
 
@@ -351,11 +464,9 @@ export type TdmCredentialsResult =
 export async function getTdmCredentials(challengeId: string, userId: string): Promise<TdmCredentialsResult> {
   const challenge = await prisma.tdmChallenge.findUniqueOrThrow({ where: { id: challengeId } });
 
-  const isParticipant =
-    challenge.creatorId === userId ||
-    (challenge.acceptedByTeamId &&
-      (await prisma.team.findUnique({ where: { id: challenge.acceptedByTeamId } }))?.captainId === userId);
-  if (!isParticipant) return { status: "not_eligible", reason: "You are not part of this challenge" };
+  if (!(await isChallengeParticipant(prisma, challenge, userId))) {
+    return { status: "not_eligible", reason: "You are not part of this challenge" };
+  }
 
   if (!challenge.roomId || !challenge.roomPassword) {
     return { status: "not_eligible", reason: "Room credentials not set yet — check back shortly" };

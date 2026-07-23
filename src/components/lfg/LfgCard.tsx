@@ -72,7 +72,7 @@ export function LfgCard({
   }
 
   return (
-    <AngledCard className="flex flex-col gap-3">
+    <AngledCard hoverGlow className="flex flex-col gap-3">
       <div className="flex items-center justify-between">
         <Badge variant="outline">{post.mode}</Badge>
         <Badge variant="outline">

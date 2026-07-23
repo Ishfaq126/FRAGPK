@@ -20,13 +20,6 @@ enum Role {
   ADMIN
 }
 
-enum KycStatus {
-  NONE
-  PENDING
-  APPROVED
-  REJECTED
-}
-
 enum MatchMode {
   SOLO
   DUO
@@ -128,28 +121,24 @@ enum DisputeStatus {
 // ============================================================
 
 model User {
-  id                String    @id @default(cuid())
-  phone             String    @unique
+  id                String   @id @default(cuid())
+  phone             String   @unique
   passwordHash      String
-  pubgUid           String    @unique
+  pubgUid           String   @unique
   pubgIgn           String
   pubgLevel         Int
   pubgRank          String
-  role              Role      @default(PLAYER)
-  referralCode      String    @unique
+  role              Role     @default(PLAYER)
+  referralCode      String   @unique
   referredById      String?
-  referredBy        User?     @relation("Referral", fields: [referredById], references: [id])
-  referrals         User[]    @relation("Referral")
-  isBanned          Boolean   @default(false)
+  referredBy        User?    @relation("Referral", fields: [referredById], references: [id])
+  referrals         User[]   @relation("Referral")
+  isBanned          Boolean  @default(false)
   banReason         String?
-  kycStatus         KycStatus @default(NONE)
-  cnicNumber        String?
-  cnicFrontUrl      String?
-  cnicBackUrl       String?
-  // 6-digit withdrawal PIN, required before every withdrawal request (separate from account password / KYC).
+  // 6-digit withdrawal PIN, required before every withdrawal request.
   withdrawalPinHash String?
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   wallet                 Wallet?
   transactions           Transaction[]
@@ -276,6 +265,15 @@ model MatchRegistration {
   checkInStatus Boolean          @default(false)
   checkedInAt   DateTime?
   createdAt     DateTime         @default(now())
+
+  // Set by the assigned freelancer or an admin when the player's in-game PUBG
+  // UID/IGN/level/rank doesn't match what they registered with. Disqualified
+  // players lose room-credential access and are skipped entirely during
+  // reward payout (see reviewSubmission in lib/matches.ts).
+  disqualified       Boolean   @default(false)
+  disqualifiedReason String?
+  disqualifiedAt     DateTime?
+  disqualifiedById   String?
 
   @@unique([matchId, playerId])
 }

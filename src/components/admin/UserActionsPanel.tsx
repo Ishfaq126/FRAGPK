@@ -21,12 +21,10 @@ import {
 export function UserActionsPanel({
   userId,
   isBanned,
-  kycStatus,
   role,
 }: {
   userId: string;
   isBanned: boolean;
-  kycStatus: string;
   role: string;
 }) {
   const router = useRouter();
@@ -90,25 +88,6 @@ export function UserActionsPanel({
           </Button>
         )}
       </div>
-
-      {kycStatus === "PENDING" && (
-        <div className="flex gap-2">
-          <Button
-            disabled={pending}
-            className="bg-win text-black hover:bg-win/90"
-            onClick={() => call(`/api/admin/users/${userId}/kyc`, { decision: "APPROVED" })}
-          >
-            Approve KYC
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={pending}
-            onClick={() => call(`/api/admin/users/${userId}/kyc`, { decision: "REJECTED" })}
-          >
-            Reject KYC
-          </Button>
-        </div>
-      )}
 
       <div className="flex flex-col gap-2 border-t border-white/10 pt-4">
         <Label>Manual balance adjustment</Label>

@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/shared/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatPKR } from "@/lib/money";
+import { formatDateTime } from "@/lib/datetime";
 
 export default async function AdminMatchesPage() {
   const matches = await prisma.match.findMany({ orderBy: { startTime: "desc" } });
@@ -27,7 +28,7 @@ export default async function AdminMatchesPage() {
                 <Badge variant="outline">{match.status.replace("_", " ")}</Badge>
               </div>
               <h3 className="font-semibold">{match.title}</h3>
-              <p className="text-xs text-muted-foreground">{match.startTime.toLocaleString()}</p>
+              <p className="text-xs text-muted-foreground">{formatDateTime(match.startTime)}</p>
               <p className="text-sm text-muted-foreground">
                 Prize <span className="text-win">{formatPKR(match.prizePool)}</span>
               </p>

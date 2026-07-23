@@ -11,6 +11,7 @@ import { PaySplitShareButton } from "@/components/matches/PaySplitShareButton";
 import { CredentialRevealCard } from "@/components/matches/CredentialRevealCard";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { formatPKR } from "@/lib/money";
+import { formatDateTime } from "@/lib/datetime";
 
 const MODE_CAPACITY: Record<string, number> = { SOLO: 1, DUO: 2, SQUAD: 4 };
 
@@ -56,10 +57,22 @@ export default async function MatchDetailPage({
           <Stat label="Entry Fee" value={formatPKR(match.entryFeePerPlayer)} tone="gold" />
           <Stat label="Prize Pool" value={formatPKR(match.prizePool)} tone="win" />
           <Stat label="Kill Reward" value={`${formatPKR(match.killRewardPerKill)}/kill`} tone="win" />
-          <Stat label="Start Time" value={match.startTime.toLocaleString()} />
-          <Stat label="Check-in Opens" value={match.checkInOpensAt.toLocaleString()} />
+          <Stat label="Start Time" value={formatDateTime(match.startTime)} />
+          <Stat label="Check-in Opens" value={formatDateTime(match.checkInOpensAt)} />
         </div>
       </AngledCard>
+
+      {registration?.disqualified && (
+        <AngledCard className="border-loss/40 bg-loss/10">
+          <p className="text-sm font-semibold text-loss">You have been disqualified from this match</p>
+          {registration.disqualifiedReason && (
+            <p className="mt-1 text-sm text-muted-foreground">Reason: {registration.disqualifiedReason}</p>
+          )}
+          <p className="mt-1 text-xs text-muted-foreground">
+            You will not receive room access or any reward from this match.
+          </p>
+        </AngledCard>
+      )}
 
       <AngledCard>
         <MatchActionPanel
@@ -70,6 +83,12 @@ export default async function MatchDetailPage({
           checkInOpen={now >= match.checkInOpensAt}
           matchStarted={now >= match.startTime}
         />
+        {!registration && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Make sure your PUBG UID, IGN, level, and rank are accurate before joining — a mismatch
+            found in the room gets you kicked, and any reward you'd have earned is withheld.
+          </p>
+        )}
       </AngledCard>
 
       {owedShare != null && owedShare > 0 && (

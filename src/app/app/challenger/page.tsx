@@ -8,11 +8,15 @@ import { EmptyState } from "@/components/shared/EmptyState";
 export default async function ChallengerPage() {
   const user = await requireUser();
 
-  const myTeams = await prisma.team.findMany({
-    where: { context: "TDM_SIDE", captainId: user.id },
-    select: { id: true },
+  // Any team the user belongs to (captain or member) — not just ones they
+  // captain — since a challenge entered via a squad should show up for every
+  // teammate, and a squad used here might have been formed on the LFG board
+  // rather than through TDM's own solo-entry bookkeeping.
+  const myMemberships = await prisma.teamMember.findMany({
+    where: { userId: user.id },
+    select: { teamId: true },
   });
-  const myTeamIds = myTeams.map((t) => t.id);
+  const myTeamIds = myMemberships.map((m) => m.teamId);
 
   const challenges = await prisma.tdmChallenge.findMany({
     where: {
@@ -30,6 +34,13 @@ export default async function ChallengerPage() {
     new Set(challenges.flatMap((c) => [c.creatorTeamId, c.acceptedByTeamId].filter(Boolean) as string[]))
   );
   const captains = await getTeamCaptains(teamIds);
+
+  function teamLabel(teamId: string | null) {
+    if (!teamId) return null;
+    const entry = captains.get(teamId);
+    if (!entry) return "Unknown";
+    return entry.memberCount > 1 ? `${entry.pubgIgn} (Squad of ${entry.memberCount})` : entry.pubgIgn;
+  }
 
   const enriched: (ChallengeCardData & { myTeamId: string | null })[] = await Promise.all(
     challenges.map(async (c) => {
@@ -52,8 +63,8 @@ export default async function ChallengerPage() {
         creatorTeamId: c.creatorTeamId,
         acceptedByTeamId: c.acceptedByTeamId,
         winnerTeamId: c.winnerTeamId,
-        creatorName: captains.get(c.creatorTeamId)?.pubgIgn ?? "Unknown",
-        opponentName: c.acceptedByTeamId ? (captains.get(c.acceptedByTeamId)?.pubgIgn ?? "Unknown") : null,
+        creatorName: teamLabel(c.creatorTeamId) ?? "Unknown",
+        opponentName: teamLabel(c.acceptedByTeamId),
         credentials,
         myTeamId,
       };

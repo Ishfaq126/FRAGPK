@@ -4,6 +4,7 @@ import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { AngledCard } from "@/components/shared/AngledCard";
+import { PubgAccuracyNotice } from "@/components/shared/PubgAccuracyNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -80,6 +81,7 @@ function RegisterForm() {
             <Field name="pubgLevel" label="PUBG Level" type="number" placeholder="58" errors={errors.pubgLevel} />
             <Field name="pubgRank" label="PUBG Rank" placeholder="Crown" errors={errors.pubgRank} />
           </div>
+          <PubgAccuracyNotice />
           <Field name="referralCode" label="Referral code (optional)" placeholder="ABCD123" />
 
           <Button type="submit" disabled={pending} className="mt-2 bg-gold text-black hover:bg-gold/90">

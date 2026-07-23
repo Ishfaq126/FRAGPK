@@ -9,6 +9,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { formatPKR } from "@/lib/money";
+import { formatDate } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
 
 type LedgerRow = {
@@ -59,7 +60,7 @@ export function LedgerTable({ transactions }: { transactions: LedgerRow[] }) {
           return (
             <TableRow key={t.id}>
               <TableCell className="text-muted-foreground">
-                {t.createdAt.toLocaleDateString()}
+                {formatDate(t.createdAt)}
               </TableCell>
               <TableCell>{t.type.replace("_", " ")}</TableCell>
               <TableCell className="text-muted-foreground">

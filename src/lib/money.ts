@@ -8,5 +8,3 @@
 export function formatPKR(amount: number): string {
   return `Rs ${amount.toLocaleString("en-PK")}`;
 }
-
-export const WITHDRAWAL_KYC_THRESHOLD = 1000;

@@ -4,6 +4,7 @@ import { AngledCard } from "@/components/shared/AngledCard";
 import { Badge } from "@/components/ui/badge";
 import { CredentialsSetForm } from "@/components/matches/CredentialsSetForm";
 import { formatPKR } from "@/lib/money";
+import { formatDateTime } from "@/lib/datetime";
 import {
   Table,
   TableBody,
@@ -38,7 +39,7 @@ export default async function AdminMatchDetailPage({
         </div>
         <h1 className="text-xl font-bold">{match.title}</h1>
         <p className="text-sm text-muted-foreground">
-          Start {match.startTime.toLocaleString()} · Entry {formatPKR(match.entryFeePerPlayer)} ·
+          Start {formatDateTime(match.startTime)} · Entry {formatPKR(match.entryFeePerPlayer)} ·
           Prize {formatPKR(match.prizePool)} · Bounty {formatPKR(match.moderatorBounty)}
         </p>
         <p className="text-sm text-muted-foreground">

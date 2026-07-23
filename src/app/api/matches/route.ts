@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/auth/dal";
 import { createMatch } from "@/lib/matches";
 import { createMatchSchema } from "@/lib/validators/match";
+import { parsePktDateTimeLocal } from "@/lib/datetime";
 
 export async function POST(request: Request) {
   const auth = await requireRole(["ADMIN"]);
@@ -16,7 +17,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const startTime = new Date(parsed.data.startTime);
+  const startTime = parsePktDateTimeLocal(parsed.data.startTime);
   if (Number.isNaN(startTime.getTime()) || startTime <= new Date()) {
     return NextResponse.json({ error: "Start time must be in the future" }, { status: 400 });
   }

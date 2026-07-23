@@ -3,7 +3,6 @@ import { getCurrentUser } from "@/lib/auth/dal";
 import {
   requestWithdrawal,
   InsufficientBalanceError,
-  KycRequiredError,
   PinNotSetError,
   InvalidPinError,
   PinRateLimitError,
@@ -33,9 +32,6 @@ export async function POST(request: Request) {
     await broadcastServer(adminOverviewTopic(), "withdrawal_created");
     return NextResponse.json({ ok: true, transaction }, { status: 201 });
   } catch (err) {
-    if (err instanceof KycRequiredError) {
-      return NextResponse.json({ error: err.message, code: "KYC_REQUIRED" }, { status: 403 });
-    }
     if (err instanceof PinNotSetError) {
       return NextResponse.json({ error: err.message, code: "PIN_NOT_SET" }, { status: 403 });
     }

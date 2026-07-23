@@ -1,6 +1,8 @@
+import { Trophy, Swords } from "lucide-react";
 import { getTopEarners, getTopTdmWinners } from "@/lib/leaderboard";
 import { AngledCard } from "@/components/shared/AngledCard";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { RankBadge } from "@/components/shared/RankBadge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatPKR } from "@/lib/money";
 
@@ -18,8 +20,8 @@ export default async function LeaderboardPage() {
       </div>
 
       <section>
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Top Earners
+        <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          <Trophy className="size-4 text-gold" /> Top Earners
         </h2>
         <AngledCard>
           {earners.length === 0 ? (
@@ -37,7 +39,9 @@ export default async function LeaderboardPage() {
               <TableBody>
                 {earners.map((row, i) => (
                   <TableRow key={row.user.id}>
-                    <TableCell className="text-muted-foreground">{i + 1}</TableCell>
+                    <TableCell>
+                      <RankBadge position={i} />
+                    </TableCell>
                     <TableCell className="font-medium">{row.user.pubgIgn}</TableCell>
                     <TableCell className="text-muted-foreground">{row.user.pubgRank}</TableCell>
                     <TableCell className="text-right text-win">{formatPKR(row.totalEarnings)}</TableCell>
@@ -50,8 +54,8 @@ export default async function LeaderboardPage() {
       </section>
 
       <section>
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Most TDM Wins
+        <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          <Swords className="size-4 text-gold" /> Most TDM Wins
         </h2>
         <AngledCard>
           {winners.length === 0 ? (
@@ -69,7 +73,9 @@ export default async function LeaderboardPage() {
               <TableBody>
                 {winners.map((row, i) => (
                   <TableRow key={row.user.id}>
-                    <TableCell className="text-muted-foreground">{i + 1}</TableCell>
+                    <TableCell>
+                      <RankBadge position={i} />
+                    </TableCell>
                     <TableCell className="font-medium">{row.user.pubgIgn}</TableCell>
                     <TableCell className="text-muted-foreground">{row.user.pubgRank}</TableCell>
                     <TableCell className="text-right text-gold">{row.wins}</TableCell>

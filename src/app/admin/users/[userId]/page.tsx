@@ -33,7 +33,6 @@ export default async function AdminUserDetailPage({
           <span>PUBG UID: {user.pubgUid}</span>
           <span>Level: {user.pubgLevel}</span>
           <span>Rank: {user.pubgRank}</span>
-          <span>KYC: {user.kycStatus}</span>
           <span>Referral: {user.referralCode}</span>
           <span>Balance: {formatPKR(user.wallet?.realBalance ?? 0)}</span>
           <span>Escrow: {formatPKR(user.wallet?.escrowBalance ?? 0)}</span>
@@ -45,7 +44,6 @@ export default async function AdminUserDetailPage({
         <UserActionsPanel
           userId={user.id}
           isBanned={user.isBanned}
-          kycStatus={user.kycStatus}
           role={user.role}
         />
       </AngledCard>

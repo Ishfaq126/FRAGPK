@@ -7,7 +7,9 @@ import { Badge } from "@/components/ui/badge";
 import { CredentialsSetForm } from "@/components/matches/CredentialsSetForm";
 import { SubmissionForm } from "@/components/matches/SubmissionForm";
 import { CountdownTimer } from "@/components/matches/CountdownTimer";
+import { DisqualifyButton } from "@/components/matches/DisqualifyButton";
 import { formatPKR } from "@/lib/money";
+import { formatDateTime } from "@/lib/datetime";
 
 export default async function ModeratorMatchDetailPage({
   params,
@@ -34,6 +36,8 @@ export default async function ModeratorMatchDetailPage({
   const slaDeadline = computeSlaDeadline(match);
   const canSetCredentials = ["CLAIMED", "CREDENTIALS_SET", "LIVE"].includes(match.status);
   const canSubmit = ["CREDENTIALS_SET", "LIVE"].includes(match.status) && !submission;
+  const canDisqualify = !["COMPLETED", "CANCELLED"].includes(match.status);
+  const eligibleRegistrations = registrations.filter((r) => !r.disqualified);
 
   return (
     <div className="flex flex-col gap-4">
@@ -44,9 +48,38 @@ export default async function ModeratorMatchDetailPage({
         </div>
         <h1 className="text-xl font-bold">{match.title}</h1>
         <p className="text-sm text-muted-foreground">
-          Start {match.startTime.toLocaleString()} · Bounty {formatPKR(match.moderatorBounty)}
+          Start {formatDateTime(match.startTime)} · Bounty {formatPKR(match.moderatorBounty)}
         </p>
       </AngledCard>
+
+      {registrations.length > 0 && (
+        <AngledCard>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+              Registered Players
+            </h2>
+            <span className="text-[11px] text-muted-foreground">
+              Verify PUBG UID/IGN/level/rank in-room before match start
+            </span>
+          </div>
+          <div className="flex flex-col gap-2">
+            {registrations.map((r) => (
+              <div key={r.id} className="flex items-center justify-between gap-2 text-sm">
+                <span className={r.disqualified ? "text-muted-foreground line-through" : ""}>
+                  {r.player.pubgIgn}
+                </span>
+                {r.disqualified ? (
+                  <Badge variant="outline" className="border-loss/40 text-loss">
+                    Disqualified
+                  </Badge>
+                ) : canDisqualify ? (
+                  <DisqualifyButton matchId={match.id} playerId={r.playerId} pubgIgn={r.player.pubgIgn} />
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </AngledCard>
+      )}
 
       {canSetCredentials && (
         <AngledCard>
@@ -73,7 +106,7 @@ export default async function ModeratorMatchDetailPage({
           </div>
           <SubmissionForm
             matchId={match.id}
-            registrations={registrations.map((r) => ({
+            registrations={eligibleRegistrations.map((r) => ({
               playerId: r.playerId,
               pubgIgn: r.player.pubgIgn,
               teamId: r.teamId,

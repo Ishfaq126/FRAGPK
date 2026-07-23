@@ -34,6 +34,13 @@ export async function assertChannelAccess(channelId: string, user: { id: string;
   throw new ChatActionError("You don't have access to this chat");
 }
 
+/**
+ * Flattens each row to `{authorIgn, authorRole}` (matching the shape the
+ * realtime broadcast in sendMessage() below already sends) instead of
+ * leaving them nested under `.author` — the client's ChatMessage type reads
+ * these as top-level fields, so leaving them nested silently dropped the
+ * sender's name for every message loaded from history (not just live ones).
+ */
 export async function listMessages(channelId: string, take = 50) {
   const messages = await prisma.chatMessage.findMany({
     where: { channelId },
@@ -41,7 +48,14 @@ export async function listMessages(channelId: string, take = 50) {
     take,
     include: { author: { select: { pubgIgn: true, role: true } } },
   });
-  return messages.reverse();
+  return messages.reverse().map((m) => ({
+    id: m.id,
+    body: m.body,
+    authorIgn: m.author.pubgIgn,
+    authorRole: m.author.role,
+    createdAt: m.createdAt.toISOString(),
+    isSystem: m.isSystem,
+  }));
 }
 
 export async function sendMessage(params: { channelId: string; authorId: string; body: string }) {
@@ -56,6 +70,25 @@ export async function sendMessage(params: { channelId: string; authorId: string;
     authorIgn: message.author.pubgIgn,
     authorRole: message.author.role,
     createdAt: message.createdAt.toISOString(),
+  });
+
+  return message;
+}
+
+/** Attributed to the acting freelancer/admin but rendered as a centered system notice (see ChatMessageBubble). Used for things like disqualification announcements. */
+export async function sendSystemMessage(params: { channelId: string; actorId: string; body: string }) {
+  const message = await prisma.chatMessage.create({
+    data: { channelId: params.channelId, authorId: params.actorId, body: params.body, isSystem: true },
+    include: { author: { select: { pubgIgn: true, role: true } } },
+  });
+
+  await broadcastServer(chatTopic(params.channelId), "new_message", {
+    id: message.id,
+    body: message.body,
+    authorIgn: message.author.pubgIgn,
+    authorRole: message.author.role,
+    createdAt: message.createdAt.toISOString(),
+    isSystem: true,
   });
 
   return message;

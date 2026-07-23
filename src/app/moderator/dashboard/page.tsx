@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { ClaimButton } from "@/components/matches/ClaimButton";
 import { TdmClaimButton } from "@/components/tdm/TdmClaimButton";
 import { formatPKR } from "@/lib/money";
+import { formatDateTime } from "@/lib/datetime";
 
 export default async function ModeratorDashboardPage() {
   const [matches, tdmChallenges] = await Promise.all([
@@ -35,7 +36,7 @@ export default async function ModeratorDashboardPage() {
               <AngledCard key={match.id} className="flex flex-col gap-3">
                 <div className="flex items-center justify-between">
                   <Badge variant="outline">{match.mode}</Badge>
-                  <span className="text-xs text-muted-foreground">{match.startTime.toLocaleString()}</span>
+                  <span className="text-xs text-muted-foreground">{formatDateTime(match.startTime)}</span>
                 </div>
                 <h3 className="font-semibold">{match.title}</h3>
                 <div className="flex items-center justify-between text-sm">

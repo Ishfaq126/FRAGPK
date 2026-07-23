@@ -38,7 +38,7 @@ export function MatchCard({
   const started = new Date() >= match.startTime;
 
   return (
-    <AngledCard className="flex flex-col gap-3">
+    <AngledCard hoverGlow className="flex flex-col gap-3">
       <div className="flex items-center justify-between">
         <Badge variant="outline" className={cn(MODE_COLOR[match.mode])}>
           {match.mode}

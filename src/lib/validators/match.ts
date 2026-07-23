@@ -30,6 +30,11 @@ export const credentialsSetSchema = z.object({
   roomPassword: z.string().trim().min(1, "Room password is required"),
 });
 
+export const disqualifySchema = z.object({
+  playerId: z.string().min(1),
+  reason: z.string().trim().min(3, "Please describe the discrepancy"),
+});
+
 export const submissionSchema = z.object({
   scorecardProofUrl: z.string().trim().optional().or(z.literal("")),
   videoProofUrl: z.string().trim().optional().or(z.literal("")),

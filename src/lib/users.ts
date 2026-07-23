@@ -38,38 +38,6 @@ export async function setBanStatus(params: {
   });
 }
 
-export async function reviewKyc(params: {
-  adminId: string;
-  userId: string;
-  decision: "APPROVED" | "REJECTED";
-  note?: string;
-}) {
-  return prisma.$transaction(async (tx) => {
-    const before = await tx.user.findUniqueOrThrow({ where: { id: params.userId } });
-    if (before.kycStatus !== "PENDING") {
-      throw new UserActionError("This user's KYC is not pending review");
-    }
-
-    const after = await tx.user.update({
-      where: { id: params.userId },
-      data: { kycStatus: params.decision },
-      omit: SAFE_OMIT,
-    });
-
-    await writeAudit(tx, {
-      actorAdminId: params.adminId,
-      action: `KYC_${params.decision}`,
-      targetType: "User",
-      targetId: params.userId,
-      beforeJson: { kycStatus: before.kycStatus },
-      afterJson: { kycStatus: after.kycStatus },
-      note: params.note,
-    });
-
-    return after;
-  });
-}
-
 /** Setting/changing the withdrawal PIN requires the account password as a secondary check. */
 export async function setWithdrawalPin(params: {
   userId: string;
@@ -92,22 +60,36 @@ export async function setWithdrawalPin(params: {
   });
 }
 
-export async function submitKyc(params: {
+/** Players keep their own PUBG UID/IGN/level/rank current — this is exactly the data freelancers cross-check in the room, per the accuracy policy. */
+export async function updateProfile(params: {
   userId: string;
-  cnicNumber: string;
-  cnicFrontUrl: string;
-  cnicBackUrl: string;
+  pubgUid: string;
+  pubgIgn: string;
+  pubgLevel: number;
+  pubgRank: string;
 }) {
-  return prisma.user.update({
-    where: { id: params.userId },
-    data: {
-      cnicNumber: params.cnicNumber,
-      cnicFrontUrl: params.cnicFrontUrl,
-      cnicBackUrl: params.cnicBackUrl,
-      kycStatus: "PENDING",
-    },
-    omit: SAFE_OMIT,
-  });
+  try {
+    return await prisma.user.update({
+      where: { id: params.userId },
+      data: {
+        pubgUid: params.pubgUid,
+        pubgIgn: params.pubgIgn,
+        pubgLevel: params.pubgLevel,
+        pubgRank: params.pubgRank,
+      },
+      omit: SAFE_OMIT,
+    });
+  } catch (err) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "code" in err &&
+      err.code === "P2002"
+    ) {
+      throw new UserActionError("That PUBG UID is already registered to another account");
+    }
+    throw err;
+  }
 }
 
 export async function promoteToFreelancer(params: { adminId: string; userId: string }) {

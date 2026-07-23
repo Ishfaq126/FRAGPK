@@ -26,7 +26,6 @@ export const getCurrentUser = cache(async () => {
       pubgRank: true,
       role: true,
       isBanned: true,
-      kycStatus: true,
       referralCode: true,
       withdrawalPinHash: true,
     },

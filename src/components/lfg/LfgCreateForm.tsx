@@ -23,6 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { PubgAccuracyNotice } from "@/components/shared/PubgAccuracyNotice";
 
 export function LfgCreateForm() {
   const router = useRouter();
@@ -115,6 +116,8 @@ export function LfgCreateForm() {
             <Label htmlFor="expiresInHours">Expires in (hours)</Label>
             <Input id="expiresInHours" name="expiresInHours" type="number" min={1} max={72} defaultValue={24} />
           </div>
+
+          <PubgAccuracyNotice />
 
           <DialogFooter>
             <Button type="submit" disabled={pending} className="bg-gold text-black hover:bg-gold/90">

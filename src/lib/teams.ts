@@ -50,6 +50,13 @@ export async function removeTeamMember(params: { teamId: string; captainId: stri
   });
 }
 
+/**
+ * A captain's squads formed via "My Squads" or the LFG board — reusable
+ * anywhere a captain needs to enter one as a unit (Match registration, TDM
+ * challenges). Deliberately excludes TDM's own internal `TDM_SIDE` bookkeeping
+ * teams (the throwaway 1-member team created behind the scenes for a solo
+ * wager), which would otherwise flood this list with single-member junk.
+ */
 export async function getMyTeams(userId: string) {
   return prisma.team.findMany({
     where: { context: "MATCH_SQUAD", captainId: userId },

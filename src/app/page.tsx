@@ -5,6 +5,7 @@ import { StatBadge } from "@/components/shared/StatBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatPKR } from "@/lib/money";
+import { formatDateTime } from "@/lib/datetime";
 
 // Live counts/prize pool — must never be a stale build-time snapshot (and a
 // static build would otherwise try to query the DB during `next build`,
@@ -74,7 +75,7 @@ export default async function Home() {
                 </div>
                 <div className="flex items-center gap-3 text-muted-foreground">
                   <span className="text-win">{formatPKR(m.prizePool)}</span>
-                  <span>{m.startTime.toLocaleString()}</span>
+                  <span>{formatDateTime(m.startTime)}</span>
                 </div>
               </div>
             ))}

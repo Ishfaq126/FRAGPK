@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { debitReal, creditReal, writeAudit } from "@/lib/escrow";
+import { getOrCreateMatchChannel, sendSystemMessage } from "@/lib/chat";
 import type { Prisma } from "@/generated/prisma/client";
 import { RESULT_SUBMISSION_SLA_MIN } from "@/lib/pricing";
 
@@ -189,9 +190,6 @@ export async function paySplitShare(matchId: string, playerId: string) {
       where: { matchId_playerId: { matchId, playerId } },
     });
     if (!registration) throw new MatchActionError("You are not registered for this match");
-    if (registration.paymentStatus !== "UNPAID") {
-      throw new MatchActionError("Your share has already been paid");
-    }
     if (!registration.teamId) throw new MatchActionError("This registration has no team fee split to pay");
 
     const teamMember = await tx.teamMember.findUniqueOrThrow({
@@ -200,15 +198,23 @@ export async function paySplitShare(matchId: string, playerId: string) {
     const owed = teamMember.feeShare;
     if (owed <= 0) throw new MatchActionError("Nothing owed on this registration");
 
+    // Atomically claim the UNPAID row before debiting — otherwise a
+    // double-click (two concurrent "pay my share" requests) can both read
+    // UNPAID and both debit the player for the same share.
+    const claim = await tx.matchRegistration.updateMany({
+      where: { id: registration.id, paymentStatus: "UNPAID" },
+      data: { paymentStatus: "PAID_SPLIT", amountPaid: owed },
+    });
+    if (claim.count === 0) {
+      throw new MatchActionError("Your share has already been paid");
+    }
+
     await debitReal(tx, playerId, owed);
     await tx.transaction.create({
       data: { userId: playerId, type: "ENTRY_FEE", amount: owed, status: "APPROVED", relatedMatchId: matchId },
     });
 
-    return tx.matchRegistration.update({
-      where: { id: registration.id },
-      data: { paymentStatus: "PAID_SPLIT", amountPaid: owed },
-    });
+    return tx.matchRegistration.findUniqueOrThrow({ where: { id: registration.id } });
   });
 }
 
@@ -233,6 +239,12 @@ export async function getMatchCredentials(
 
   if (!registration || registration.paymentStatus === "UNPAID") {
     return { status: "not_eligible", reason: "Payment pending" };
+  }
+  if (registration.disqualified) {
+    return {
+      status: "not_eligible",
+      reason: `You have been disqualified from this match${registration.disqualifiedReason ? `: ${registration.disqualifiedReason}` : ""}`,
+    };
   }
   if (!registration.checkInStatus) {
     return { status: "not_eligible", reason: "Check-in required" };
@@ -300,6 +312,69 @@ export async function setMatchCredentials(params: {
       status: match.status === "CLAIMED" ? "CREDENTIALS_SET" : match.status,
     },
   });
+}
+
+/**
+ * Enforces the "your registered PUBG UID/IGN/level/rank must be accurate"
+ * policy: callable by the assigned freelancer (who checks the player's
+ * actual in-game profile against what they registered with) or an admin,
+ * any time before the match is finalized. Disqualification immediately
+ * revokes room-credential access (see getMatchCredentials above) and, once
+ * results are approved, silently excludes the player from every payout
+ * (see reviewSubmission below) — this is the "kicked from room / rewards
+ * withheld" consequence, applied uniformly regardless of when it's caught.
+ */
+export async function disqualifyRegistration(params: {
+  matchId: string;
+  playerId: string;
+  actorId: string;
+  actorRole: "FREELANCER" | "ADMIN";
+  reason: string;
+}) {
+  const match = await prisma.match.findUniqueOrThrow({ where: { id: params.matchId } });
+  if (params.actorRole !== "ADMIN" && match.freelancerId !== params.actorId) {
+    throw new MatchActionError("You have not claimed this match");
+  }
+  if (match.status === "COMPLETED" || match.status === "CANCELLED") {
+    throw new MatchActionError("This match has already finished");
+  }
+
+  const registration = await prisma.matchRegistration.findUnique({
+    where: { matchId_playerId: { matchId: params.matchId, playerId: params.playerId } },
+    include: { player: { select: { pubgIgn: true } } },
+  });
+  if (!registration) throw new MatchActionError("This player is not registered for this match");
+
+  const claim = await prisma.matchRegistration.updateMany({
+    where: { id: registration.id, disqualified: false },
+    data: {
+      disqualified: true,
+      disqualifiedReason: params.reason,
+      disqualifiedAt: new Date(),
+      disqualifiedById: params.actorId,
+    },
+  });
+  if (claim.count === 0) throw new MatchActionError("This player is already disqualified");
+  const updated = await prisma.matchRegistration.findUniqueOrThrow({ where: { id: registration.id } });
+
+  await writeAudit(prisma, {
+    actorAdminId: params.actorId,
+    action: "MATCH_PLAYER_DISQUALIFIED",
+    targetType: "MatchRegistration",
+    targetId: registration.id,
+    beforeJson: { disqualified: false },
+    afterJson: { disqualified: true, reason: params.reason },
+    note: params.reason,
+  });
+
+  const channel = await getOrCreateMatchChannel(params.matchId);
+  await sendSystemMessage({
+    channelId: channel.id,
+    actorId: params.actorId,
+    body: `${registration.player.pubgIgn} has been disqualified from this match (PUBG ID/stats mismatch: ${params.reason}). They will not receive room access or rewards.`,
+  });
+
+  return updated;
 }
 
 export function computeSlaDeadline(match: { startTime: Date; estimatedDurationMin: number }) {
@@ -403,12 +478,25 @@ export async function reviewSubmission(params: {
   note?: string;
 }) {
   return prisma.$transaction(async (tx) => {
+    // Atomically claim this submission's PENDING review before computing or
+    // moving a single rupee — a double-click or a retried request must be
+    // unable to run the payout loop below twice for the same submission.
+    const claim = await tx.freelancerSubmission.updateMany({
+      where: { id: params.submissionId, adminApprovalStatus: "PENDING" },
+      data: {
+        adminApprovalStatus: params.decision,
+        adminReviewedById: params.adminId,
+        adminReviewNote: params.note,
+        reviewedAt: new Date(),
+      },
+    });
+    if (claim.count === 0) {
+      throw new MatchActionError("This submission has already been reviewed");
+    }
+
     const submission = await tx.freelancerSubmission.findUniqueOrThrow({
       where: { id: params.submissionId },
     });
-    if (submission.adminApprovalStatus !== "PENDING") {
-      throw new MatchActionError("This submission has already been reviewed");
-    }
     const match = await tx.match.findUniqueOrThrow({ where: { id: submission.matchId } });
 
     const unmatched: string[] = [];
@@ -445,6 +533,7 @@ export async function reviewSubmission(params: {
           unmatched.push(killEntry.playerId);
           continue;
         }
+        if (reg.disqualified) continue;
 
         await creditReal(tx, reg.player.id, killAmount);
         await tx.transaction.create({
@@ -471,6 +560,7 @@ export async function reviewSubmission(params: {
           unmatched.push(placementEntry.playerId);
           continue;
         }
+        if (reg.disqualified) continue;
 
         if (!reg.teamId) {
           await creditReal(tx, reg.player.id, placementAmount);
@@ -492,7 +582,12 @@ export async function reviewSubmission(params: {
         if (teamPlacementPaid.has(reg.teamId)) continue;
         teamPlacementPaid.add(reg.teamId);
 
-        const teamMembers = await tx.teamMember.findMany({ where: { teamId: reg.teamId } });
+        // Disqualified teammates are excluded entirely — their share of the
+        // placement reward isn't paid to anyone (forfeited), not redirected
+        // to the rest of the squad.
+        const teamMembers = (await tx.teamMember.findMany({ where: { teamId: reg.teamId } })).filter(
+          (m) => !registrationByPlayerId.get(m.userId)?.disqualified
+        );
         const totalShare = teamMembers.reduce((sum, m) => sum + m.feeShare, 0);
         for (const member of teamMembers) {
           const proportion = totalShare > 0 ? member.feeShare / totalShare : 1 / teamMembers.length;
@@ -542,14 +637,6 @@ export async function reviewSubmission(params: {
       note: params.note,
     });
 
-    return tx.freelancerSubmission.update({
-      where: { id: submission.id },
-      data: {
-        adminApprovalStatus: params.decision,
-        adminReviewedById: params.adminId,
-        adminReviewNote: params.note,
-        reviewedAt: new Date(),
-      },
-    });
+    return submission;
   });
 }

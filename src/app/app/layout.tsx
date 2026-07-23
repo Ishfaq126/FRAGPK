@@ -3,6 +3,7 @@ import { requirePageRole } from "@/lib/auth/dal";
 import { MobileTabBar } from "@/components/layout/MobileTabBar";
 import { LogoutButton } from "@/components/layout/LogoutButton";
 import { DashboardSwitcher } from "@/components/layout/DashboardSwitcher";
+import { GamingAvatar } from "@/components/shared/GamingAvatar";
 
 export default async function PlayerLayout({ children }: { children: React.ReactNode }) {
   const user = await requirePageRole(["PLAYER", "FREELANCER", "ADMIN"]);
@@ -17,8 +18,8 @@ export default async function PlayerLayout({ children }: { children: React.React
           {(user.role === "FREELANCER" || user.role === "ADMIN") && (
             <DashboardSwitcher href="/moderator/dashboard" label="Freelancer view" />
           )}
-          <Link href="/app/profile" className="hover:text-foreground">
-            {user.pubgIgn}
+          <Link href="/app/profile" aria-label={`${user.pubgIgn}'s profile`} className="hover:opacity-80">
+            <GamingAvatar seed={user.pubgUid} />
           </Link>
           <LogoutButton />
         </div>
