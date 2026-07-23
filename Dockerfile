@@ -19,6 +19,16 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # Prisma only needs a schema-shaped URL to generate the client at build time;
 # the real value is supplied as an environment variable at container runtime.
 ENV DATABASE_URL="postgresql://user:password@localhost:5432/db"
+
+# NEXT_PUBLIC_* vars are inlined into the client bundle by `next build` itself
+# — they must be real values at BUILD time, not just set on the running
+# container, or the browser bundle ships `undefined` for them. EasyPanel (or
+# `docker build --build-arg ...`) needs to pass these two through.
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL
+ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY
+
 RUN npx prisma generate
 RUN npm run build
 
