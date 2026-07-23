@@ -6,6 +6,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatPKR } from "@/lib/money";
 
+// Live counts/prize pool — must never be a stale build-time snapshot (and a
+// static build would otherwise try to query the DB during `next build`,
+// before real runtime env vars are available in Docker).
+export const dynamic = "force-dynamic";
+
 export default async function Home() {
   const [activeMatches, playerCount, prizePoolSum, openWagers, upcomingMatches] = await Promise.all([
     prisma.match.count({ where: { status: { in: ["UNCLAIMED", "CLAIMED", "CREDENTIALS_SET", "LIVE"] } } }),

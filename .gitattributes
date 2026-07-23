@@ -1,0 +1,4 @@
+# Shell scripts run inside Linux containers — never let Windows checkouts
+# rewrite them to CRLF, which breaks `#!/bin/sh` execution.
+*.sh text eol=lf
+Dockerfile text eol=lf

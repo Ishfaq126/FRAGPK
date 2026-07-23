@@ -4,6 +4,9 @@ import { EmptyState } from "@/components/shared/EmptyState";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatPKR } from "@/lib/money";
 
+// Same reasoning as the landing page: live rankings, not a build-time snapshot.
+export const dynamic = "force-dynamic";
+
 export default async function LeaderboardPage() {
   const [earners, winners] = await Promise.all([getTopEarners(), getTopTdmWinners()]);
 
