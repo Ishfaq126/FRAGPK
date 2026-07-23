@@ -1,0 +1,435 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum Role {
+  PLAYER
+  FREELANCER
+  ADMIN
+}
+
+enum KycStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum MatchMode {
+  SOLO
+  DUO
+  SQUAD
+}
+
+enum MatchStatus {
+  UNCLAIMED
+  CLAIMED
+  CREDENTIALS_SET
+  LIVE
+  PENDING_REVIEW
+  COMPLETED
+  CANCELLED
+}
+
+enum RegPaymentStatus {
+  UNPAID
+  PAID_SPLIT
+  PAID_CAPTAIN
+}
+
+enum TxType {
+  DEPOSIT
+  WITHDRAWAL
+  ENTRY_FEE
+  PRIZE_PAYOUT
+  BOUNTY
+  REFUND
+  ADJUSTMENT
+}
+
+enum PaymentGateway {
+  EASYPAISA
+  JAZZCASH
+}
+
+enum TxStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum TeamContext {
+  MATCH_SQUAD
+  TDM_SIDE
+}
+
+enum TdmTeamSize {
+  ONE_V_ONE
+  TWO_V_TWO
+  FOUR_V_FOUR
+}
+
+enum TdmStatus {
+  OPEN // posted, not yet accepted
+  ACCEPTED // both sides escrowed, awaiting a freelancer to claim the room
+  CLAIMED // freelancer assigned, setting up the room
+  ROOM_SET // room credentials set — match is on, SLA clock running
+  PENDING_REVIEW // freelancer submitted a result, awaiting admin approval
+  DISPUTED
+  COMPLETED
+  DELETED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum LfgStatus {
+  OPEN
+  FILLED
+  CLOSED
+  EXPIRED
+}
+
+enum LfgApplicationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum ChatChannelType {
+  GLOBAL
+  MATCH
+  TDM
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+}
+
+// ============================================================
+// USERS & WALLET
+// ============================================================
+
+model User {
+  id                String    @id @default(cuid())
+  phone             String    @unique
+  passwordHash      String
+  pubgUid           String    @unique
+  pubgIgn           String
+  pubgLevel         Int
+  pubgRank          String
+  role              Role      @default(PLAYER)
+  referralCode      String    @unique
+  referredById      String?
+  referredBy        User?     @relation("Referral", fields: [referredById], references: [id])
+  referrals         User[]    @relation("Referral")
+  isBanned          Boolean   @default(false)
+  banReason         String?
+  kycStatus         KycStatus @default(NONE)
+  cnicNumber        String?
+  cnicFrontUrl      String?
+  cnicBackUrl       String?
+  // 6-digit withdrawal PIN, required before every withdrawal request (separate from account password / KYC).
+  withdrawalPinHash String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  wallet                 Wallet?
+  transactions           Transaction[]
+  matchRegistrations     MatchRegistration[]
+  teamMemberships        TeamMember[]
+  matchesCreated         Match[]                @relation("MatchCreatedBy")
+  matchesModerated       Match[]                @relation("MatchFreelancer")
+  freelancerSubmissions  FreelancerSubmission[]
+  tdmChallengesCreated   TdmChallenge[]         @relation("TdmCreator")
+  tdmChallengesModerated TdmChallenge[]         @relation("TdmFreelancer")
+  disputesRaised         TdmDispute[]           @relation("DisputeRaisedBy")
+  lfgPosts               LfgPost[]
+  lfgApplications        LfgApplication[]
+  chatMessages           ChatMessage[]
+  auditLogsAsActor       AuditLog[]             @relation("AuditActor")
+
+  @@index([role])
+}
+
+model Wallet {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id])
+  realBalance   Int      @default(0)
+  escrowBalance Int      @default(0)
+  updatedAt     DateTime @updatedAt
+}
+
+model Transaction {
+  id                String          @id @default(cuid())
+  userId            String
+  user              User            @relation(fields: [userId], references: [id])
+  type              TxType
+  amount            Int
+  paymentGateway    PaymentGateway?
+  trxIdReference    String?
+  proofImageUrl     String?
+  status            TxStatus        @default(PENDING)
+  reviewedByAdminId String?
+  reviewedAt        DateTime?
+  note              String?
+  relatedMatchId    String?
+  relatedTdmId      String?
+  createdAt         DateTime        @default(now())
+
+  @@index([userId, status])
+  @@index([type, status])
+}
+
+// ============================================================
+// TEAMS (shared by Match squads and TDM sides)
+// ============================================================
+
+model Team {
+  id             String      @id @default(cuid())
+  context        TeamContext
+  matchId        String?
+  tdmChallengeId String?
+  captainId      String
+  createdAt      DateTime    @default(now())
+
+  members       TeamMember[]
+  registrations MatchRegistration[]
+}
+
+model TeamMember {
+  id        String   @id @default(cuid())
+  teamId    String
+  team      Team     @relation(fields: [teamId], references: [id])
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  isCaptain Boolean  @default(false)
+  feeShare  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@unique([teamId, userId])
+}
+
+// ============================================================
+// MATCHES
+// ============================================================
+
+model Match {
+  id                   String      @id @default(cuid())
+  title                String
+  mode                 MatchMode
+  entryFeePerPlayer    Int
+  prizePool            Int
+  payoutStructure      Json
+  killRewardPerKill    Int         @default(100)
+  moderatorBounty      Int         @default(0)
+  status               MatchStatus @default(UNCLAIMED)
+  maxTeams             Int
+  freelancerId         String?
+  freelancer           User?       @relation("MatchFreelancer", fields: [freelancerId], references: [id])
+  claimedAt            DateTime?
+  roomId               String?
+  roomPassword         String?
+  startTime            DateTime
+  estimatedDurationMin Int         @default(30)
+  checkInOpensAt       DateTime
+  credentialsRevealAt  DateTime
+  createdByAdminId     String
+  createdBy            User        @relation("MatchCreatedBy", fields: [createdByAdminId], references: [id])
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  registrations MatchRegistration[]
+  submissions   FreelancerSubmission[]
+
+  @@index([status, startTime])
+}
+
+model MatchRegistration {
+  id            String           @id @default(cuid())
+  matchId       String
+  match         Match            @relation(fields: [matchId], references: [id])
+  teamId        String?
+  team          Team?            @relation(fields: [teamId], references: [id])
+  playerId      String
+  player        User             @relation(fields: [playerId], references: [id])
+  paymentStatus RegPaymentStatus @default(UNPAID)
+  amountPaid    Int              @default(0)
+  checkInStatus Boolean          @default(false)
+  checkedInAt   DateTime?
+  createdAt     DateTime         @default(now())
+
+  @@unique([matchId, playerId])
+}
+
+model FreelancerSubmission {
+  id                  String         @id @default(cuid())
+  matchId             String
+  match               Match          @relation(fields: [matchId], references: [id])
+  freelancerId        String
+  freelancer          User           @relation(fields: [freelancerId], references: [id])
+  scorecardProofUrl   String?
+  videoProofUrl       String?
+  finalScoresJson     Json?
+  submittedAt         DateTime?
+  slaDeadlineAt       DateTime
+  adminApprovalStatus ApprovalStatus @default(PENDING)
+  adminReviewedById   String?
+  adminReviewNote     String?
+  reviewedAt          DateTime?
+  createdAt           DateTime       @default(now())
+}
+
+// ============================================================
+// TDM CHALLENGER
+// ============================================================
+
+model TdmChallenge {
+  id               String      @id @default(cuid())
+  creatorId        String
+  creator          User        @relation("TdmCreator", fields: [creatorId], references: [id])
+  creatorTeamId    String
+  acceptedByTeamId String?
+  teamSize         TdmTeamSize
+  wagerAmount      Int
+  status           TdmStatus   @default(OPEN)
+  winnerTeamId     String?
+  chatChannelId    String?
+  createdAt        DateTime    @default(now())
+  resolvedAt       DateTime?
+
+  // Freelance moderator room cycle — results are only ever uploaded by the
+  // freelancer/admin who ran the room, never by the participants themselves.
+  freelancerId         String?
+  freelancer           User?           @relation("TdmFreelancer", fields: [freelancerId], references: [id])
+  claimedAt            DateTime?
+  roomId               String?
+  roomPassword         String?
+  roomSetAt            DateTime?
+  slaDeadlineAt        DateTime?
+  proposedWinnerTeamId String?
+  proofUrl             String?
+  submittedAt          DateTime?
+  adminApprovalStatus  ApprovalStatus?
+  adminReviewedById    String?
+  adminReviewNote      String?
+  reviewedAt           DateTime?
+
+  dispute TdmDispute?
+
+  @@index([status])
+}
+
+model TdmDispute {
+  id                   String        @id @default(cuid())
+  tdmChallengeId       String        @unique
+  tdmChallenge         TdmChallenge  @relation(fields: [tdmChallengeId], references: [id])
+  raisedById           String
+  raisedBy             User          @relation("DisputeRaisedBy", fields: [raisedById], references: [id])
+  reason               String
+  status               DisputeStatus @default(OPEN)
+  resolutionNote       String?
+  winnerTeamIdOverride String?
+  resolvedByAdminId    String?
+  createdAt            DateTime      @default(now())
+  resolvedAt           DateTime?
+}
+
+// ============================================================
+// LFG
+// ============================================================
+
+model LfgPost {
+  id                  String    @id @default(cuid())
+  authorId            String
+  author              User      @relation(fields: [authorId], references: [id])
+  title               String
+  description         String
+  mode                MatchMode
+  levelRequirementMin Int?
+  rankRequirementMin  String?
+  slotsTotal          Int
+  slotsFilled         Int       @default(0)
+  feeSplitDetails     Json?
+  status              LfgStatus @default(OPEN)
+  createdAt           DateTime  @default(now())
+  expiresAt           DateTime
+
+  applications LfgApplication[]
+}
+
+model LfgApplication {
+  id          String               @id @default(cuid())
+  postId      String
+  post        LfgPost              @relation(fields: [postId], references: [id])
+  applicantId String
+  applicant   User                 @relation(fields: [applicantId], references: [id])
+  status      LfgApplicationStatus @default(PENDING)
+  createdAt   DateTime             @default(now())
+
+  @@unique([postId, applicantId])
+}
+
+// ============================================================
+// CHAT
+// ============================================================
+
+model ChatChannel {
+  id             String          @id @default(cuid())
+  type           ChatChannelType
+  matchId        String?
+  tdmChallengeId String?
+  createdAt      DateTime        @default(now())
+
+  messages ChatMessage[]
+}
+
+model ChatMessage {
+  id        String      @id @default(cuid())
+  channelId String
+  channel   ChatChannel @relation(fields: [channelId], references: [id])
+  authorId  String
+  author    User        @relation(fields: [authorId], references: [id])
+  body      String
+  isSystem  Boolean     @default(false)
+  createdAt DateTime    @default(now())
+
+  @@index([channelId, createdAt])
+}
+
+// ============================================================
+// AUDIT
+// ============================================================
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorAdminId String
+  actor        User     @relation("AuditActor", fields: [actorAdminId], references: [id])
+  action       String
+  targetType   String
+  targetId     String
+  beforeJson   Json?
+  afterJson    Json?
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([targetType, targetId])
+}

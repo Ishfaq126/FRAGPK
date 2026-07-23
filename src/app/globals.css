@@ -1,26 +1,108 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+@custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-sans);
   --font-mono: var(--font-geist-mono);
+  --font-heading: var(--font-sans);
+  --color-gold: var(--gold);
+  --color-pubg-yellow: var(--pubg-yellow);
+  --color-win: var(--win);
+  --color-loss: var(--loss);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* FragPK "Dark Esport Cyber-Grind" — single always-on dark theme, no light variant */
+:root,
+.dark {
+  --background: #0b0e14;
+  --foreground: #f5f6f8;
+  --card: color-mix(in oklab, #ffffff 5%, #0b0e14);
+  --card-foreground: #f5f6f8;
+  --popover: #11151d;
+  --popover-foreground: #f5f6f8;
+  --primary: #ffb800;
+  --primary-foreground: #0b0e14;
+  --secondary: #1a1f29;
+  --secondary-foreground: #f5f6f8;
+  --muted: #161b24;
+  --muted-foreground: #8b93a3;
+  --accent: #f3af3d;
+  --accent-foreground: #0b0e14;
+  --destructive: #ef4444;
+  --border: color-mix(in oklab, #ffffff 10%, transparent);
+  --input: color-mix(in oklab, #ffffff 12%, transparent);
+  --ring: #ffb800;
+  --chart-1: #ffb800;
+  --chart-2: #f3af3d;
+  --chart-3: #10b981;
+  --chart-4: #ef4444;
+  --chart-5: #8b93a3;
+  --radius: 0.625rem;
+  --sidebar: #0e121a;
+  --sidebar-foreground: #f5f6f8;
+  --sidebar-primary: #ffb800;
+  --sidebar-primary-foreground: #0b0e14;
+  --sidebar-accent: #1a1f29;
+  --sidebar-accent-foreground: #f5f6f8;
+  --sidebar-border: color-mix(in oklab, #ffffff 10%, transparent);
+  --sidebar-ring: #ffb800;
+
+  /* Esports semantic accents, used directly as text-gold, bg-win/20, border-loss, etc */
+  --gold: #ffb800;
+  --pubg-yellow: #f3af3d;
+  --win: #10b981;
+  --loss: #ef4444;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
   }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
 }
