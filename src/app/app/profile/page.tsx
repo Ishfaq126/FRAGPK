@@ -12,6 +12,8 @@ import { formatDate } from "@/lib/datetime";
 export default async function ProfilePage() {
   const user = await requireUser();
 
+  // Server Component: rendered once per request, so reading the clock is fine.
+  // eslint-disable-next-line react-hooks/purity
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const matchHistory = await prisma.matchRegistration.findMany({
     where: { playerId: user.id, match: { status: "COMPLETED", createdAt: { gte: thirtyDaysAgo } } },

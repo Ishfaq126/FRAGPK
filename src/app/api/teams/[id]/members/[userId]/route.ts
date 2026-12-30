@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/dal";
+import { requireApiUser } from "@/lib/auth/dal";
 import { removeTeamMember, TeamActionError } from "@/lib/teams";
 
 export async function DELETE(
   _request: Request,
   ctx: RouteContext<"/api/teams/[id]/members/[userId]">
 ) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const { user } = auth;
 
   const { id, userId } = await ctx.params;
 

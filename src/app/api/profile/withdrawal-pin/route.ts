@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/dal";
+import { requireApiUser } from "@/lib/auth/dal";
 import { setWithdrawalPin, UserActionError } from "@/lib/users";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import { z } from "zod";
@@ -10,8 +10,9 @@ const schema = z.object({
 });
 
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const { user } = auth;
 
   const limited = rateLimit(`set-pin:${getClientIp(request)}:${user.id}`, 10, 15 * 60_000);
   if (!limited.ok) {

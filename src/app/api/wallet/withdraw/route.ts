@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/dal";
+import { requireApiUser } from "@/lib/auth/dal";
 import {
   requestWithdrawal,
   InsufficientBalanceError,
@@ -11,8 +11,9 @@ import { withdrawSchema } from "@/lib/validators/wallet";
 import { broadcastServer, adminOverviewTopic } from "@/lib/realtime/channels";
 
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const { user } = auth;
 
   const body = await request.json().catch(() => null);
   const parsed = withdrawSchema.safeParse(body);

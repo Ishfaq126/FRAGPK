@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/dal";
+import { requireApiUser } from "@/lib/auth/dal";
 import { assertChannelAccess, listMessages, sendMessage, ChatActionError } from "@/lib/chat";
 import { z } from "zod";
 
 const sendSchema = z.object({ body: z.string().trim().min(1).max(500) });
 
 export async function GET(_request: Request, ctx: RouteContext<"/api/chat/[channelId]/messages">) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const { user } = auth;
 
   const { channelId } = await ctx.params;
 
@@ -24,8 +25,9 @@ export async function GET(_request: Request, ctx: RouteContext<"/api/chat/[chann
 }
 
 export async function POST(request: Request, ctx: RouteContext<"/api/chat/[channelId]/messages">) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const { user } = auth;
 
   const { channelId } = await ctx.params;
   const body = await request.json().catch(() => null);

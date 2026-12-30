@@ -2,6 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { debitReal, creditReal, writeAudit } from "@/lib/escrow";
 import { getOrCreateMatchChannel, sendSystemMessage } from "@/lib/chat";
+import { isReusableSquad, snapshotTeamForEntry } from "@/lib/teams";
 import type { Prisma } from "@/generated/prisma/client";
 import { RESULT_SUBMISSION_SLA_MIN } from "@/lib/pricing";
 
@@ -9,9 +10,32 @@ export class MatchActionError extends Error {}
 
 const OPEN_STATUSES = new Set(["UNCLAIMED", "CLAIMED", "CREDENTIALS_SET"]);
 
+type Tx = Prisma.TransactionClient;
+
+/** Row-locks the match so concurrent registrations queue up and each sees an accurate entrant count. */
+async function lockMatch(tx: Tx, matchId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Match" WHERE "id" = ${matchId} FOR UPDATE`;
+  return tx.match.findUniqueOrThrow({ where: { id: matchId } });
+}
+
+/** `maxTeams` caps entrants: a registered squad counts once, a solo player counts once. */
+export async function countEntrants(client: Tx | typeof prisma, matchId: string) {
+  const [solos, squads] = await Promise.all([
+    client.matchRegistration.count({ where: { matchId, teamId: null } }),
+    client.matchRegistration.groupBy({ by: ["teamId"], where: { matchId, teamId: { not: null } } }),
+  ]);
+  return solos + squads.length;
+}
+
+async function assertHasOpenSlot(tx: Tx, match: { id: string; maxTeams: number }) {
+  if ((await countEntrants(tx, match.id)) >= match.maxTeams) {
+    throw new MatchActionError("This match is full");
+  }
+}
+
 export async function registerForMatch(matchId: string, playerId: string) {
   return prisma.$transaction(async (tx) => {
-    const match = await tx.match.findUniqueOrThrow({ where: { id: matchId } });
+    const match = await lockMatch(tx, matchId);
 
     if (!OPEN_STATUSES.has(match.status)) {
       throw new MatchActionError("Registration is closed for this match");
@@ -24,6 +48,7 @@ export async function registerForMatch(matchId: string, playerId: string) {
       where: { matchId_playerId: { matchId, playerId } },
     });
     if (existing) throw new MatchActionError("You are already registered for this match");
+    await assertHasOpenSlot(tx, match);
 
     // Solo registration — pay your own entry fee directly. For DUO/SQUAD
     // matches, captains use registerTeamForMatch() instead so the whole
@@ -94,7 +119,7 @@ export async function registerTeamForMatch(params: {
   customShares?: Record<string, number>;
 }) {
   return prisma.$transaction(async (tx) => {
-    const match = await tx.match.findUniqueOrThrow({ where: { id: params.matchId } });
+    const match = await lockMatch(tx, params.matchId);
     if (!OPEN_STATUSES.has(match.status)) {
       throw new MatchActionError("Registration is closed for this match");
     }
@@ -105,26 +130,29 @@ export async function registerTeamForMatch(params: {
       throw new MatchActionError("Solo matches don't support team registration");
     }
 
-    const team = await tx.team.findUniqueOrThrow({
+    const squad = await tx.team.findUniqueOrThrow({
       where: { id: params.teamId },
       include: { members: true },
     });
-    if (team.captainId !== params.captainId) {
+    if (squad.captainId !== params.captainId) {
       throw new MatchActionError("Only the team captain can register the squad");
     }
-    if (team.context !== "MATCH_SQUAD") {
+    if (!isReusableSquad(squad)) {
       throw new MatchActionError("This team isn't set up for match registration");
     }
 
     const capacity = MODE_CAPACITY[match.mode] ?? 4;
-    if (team.members.length > capacity) {
+    if (squad.members.length > capacity) {
       throw new MatchActionError(`${match.mode} matches allow at most ${capacity} players per squad`);
     }
 
     const existing = await tx.matchRegistration.findFirst({
-      where: { matchId: params.matchId, playerId: { in: team.members.map((m) => m.userId) } },
+      where: { matchId: params.matchId, playerId: { in: squad.members.map((m) => m.userId) } },
     });
     if (existing) throw new MatchActionError("One or more team members are already registered for this match");
+    await assertHasOpenSlot(tx, match);
+
+    const team = await snapshotTeamForEntry(tx, squad, { context: "MATCH_SQUAD", matchId: match.id });
 
     const totalFee = match.entryFeePerPlayer * team.members.length;
     const shares = new Map<string, number>();
@@ -304,14 +332,20 @@ export async function setMatchCredentials(params: {
     });
   }
 
-  return prisma.match.update({
-    where: { id: params.matchId },
+  // Conditional on the status read above, so this can't undo a results
+  // submission or payout that landed in between.
+  const result = await prisma.match.updateMany({
+    where: { id: params.matchId, status: match.status },
     data: {
       roomId: params.roomId,
       roomPassword: params.roomPassword,
       status: match.status === "CLAIMED" ? "CREDENTIALS_SET" : match.status,
     },
   });
+  if (result.count === 0) {
+    throw new MatchActionError("This match was just updated — refresh and try again");
+  }
+  return prisma.match.findUniqueOrThrow({ where: { id: params.matchId } });
 }
 
 /**
@@ -401,15 +435,49 @@ export async function submitMatchResults(params: {
   }
 
   const registrations = await prisma.matchRegistration.findMany({ where: { matchId: params.matchId } });
-  const registeredIds = new Set(registrations.map((r) => r.playerId));
+  // Solo players are their own entrant; squad members share their team's.
+  const entrantByPlayer = new Map(
+    registrations.filter((r) => r.paymentStatus !== "UNPAID").map((r) => [r.playerId, r.teamId ?? r.playerId])
+  );
   for (const p of [...params.placements.map((p) => p.playerId), ...params.kills.map((k) => k.playerId)]) {
-    if (!registeredIds.has(p)) {
-      throw new MatchActionError("Every placement/kill entry must reference a player registered for this match");
+    if (!entrantByPlayer.has(p)) {
+      throw new MatchActionError("Every placement/kill entry must reference a paid player registered for this match");
     }
   }
 
+  // Every entry below turns into a payout, so each prize may appear only once.
+  const entrantByPlacement = new Map<number, string>();
+  const placementByEntrant = new Map<string, number>();
+  for (const { playerId, placement } of params.placements) {
+    const entrant = entrantByPlayer.get(playerId)!;
+    if (
+      (entrantByPlacement.get(placement) ?? entrant) !== entrant ||
+      (placementByEntrant.get(entrant) ?? placement) !== placement
+    ) {
+      throw new MatchActionError("Each placement must go to one player/squad, and each player/squad to one placement");
+    }
+    entrantByPlacement.set(placement, entrant);
+    placementByEntrant.set(entrant, placement);
+  }
+  if (new Set(params.placements.map((p) => p.playerId)).size !== params.placements.length) {
+    throw new MatchActionError("A player can only have one placement entry");
+  }
+  if (new Set(params.kills.map((k) => k.playerId)).size !== params.kills.length) {
+    throw new MatchActionError("A player can only have one kill entry");
+  }
+
   return prisma.$transaction(async (tx) => {
-    const submission = await tx.freelancerSubmission.create({
+    // Atomically claim the match first — two concurrent submissions would
+    // otherwise both be reviewable, and each approval pays out in full.
+    const claim = await tx.match.updateMany({
+      where: { id: params.matchId, status: { in: ["CREDENTIALS_SET", "LIVE"] } },
+      data: { status: "PENDING_REVIEW" },
+    });
+    if (claim.count === 0) {
+      throw new MatchActionError("This match is not ready for a results submission");
+    }
+
+    return tx.freelancerSubmission.create({
       data: {
         matchId: params.matchId,
         freelancerId: params.freelancerId,
@@ -420,8 +488,6 @@ export async function submitMatchResults(params: {
         slaDeadlineAt: computeSlaDeadline(match),
       },
     });
-    await tx.match.update({ where: { id: params.matchId }, data: { status: "PENDING_REVIEW" } });
-    return submission;
   });
 }
 
@@ -467,7 +533,8 @@ export async function createMatch(params: {
 /**
  * Approve pays out every placement in `payoutStructure` and every kill entry
  * to the referenced registered player, and credits the freelancer's bounty;
- * reject just records the reason. `finalScoresJson` entries reference players
+ * reject records the reason and reopens the match so the freelancer can submit
+ * corrected results. `finalScoresJson` entries reference players
  * by `playerId` directly (chosen from a dropdown/checklist of this match's
  * registrations in the submission form) — no free-text name matching.
  */
@@ -498,6 +565,16 @@ export async function reviewSubmission(params: {
       where: { id: params.submissionId },
     });
     const match = await tx.match.findUniqueOrThrow({ where: { id: submission.matchId } });
+
+    // Move the match on together with its submission. Requiring PENDING_REVIEW
+    // means a match can be paid out once, whatever submissions exist for it.
+    const transition = await tx.match.updateMany({
+      where: { id: match.id, status: "PENDING_REVIEW" },
+      data: { status: params.decision === "APPROVED" ? "COMPLETED" : "CREDENTIALS_SET" },
+    });
+    if (transition.count === 0 && params.decision === "APPROVED") {
+      throw new MatchActionError("This match is not awaiting review");
+    }
 
     const unmatched: string[] = [];
 
@@ -560,9 +637,8 @@ export async function reviewSubmission(params: {
           unmatched.push(placementEntry.playerId);
           continue;
         }
-        if (reg.disqualified) continue;
-
         if (!reg.teamId) {
+          if (reg.disqualified) continue;
           await creditReal(tx, reg.player.id, placementAmount);
           await tx.transaction.create({
             data: {
@@ -582,14 +658,14 @@ export async function reviewSubmission(params: {
         if (teamPlacementPaid.has(reg.teamId)) continue;
         teamPlacementPaid.add(reg.teamId);
 
-        // Disqualified teammates are excluded entirely — their share of the
-        // placement reward isn't paid to anyone (forfeited), not redirected
-        // to the rest of the squad.
-        const teamMembers = (await tx.teamMember.findMany({ where: { teamId: reg.teamId } })).filter(
-          (m) => !registrationByPlayerId.get(m.userId)?.disqualified
-        );
+        // Shares are worked out over the WHOLE squad, then members who were
+        // disqualified or never paid are skipped — their part of the reward is
+        // forfeited, not redirected to the rest of the squad.
+        const teamMembers = await tx.teamMember.findMany({ where: { teamId: reg.teamId } });
         const totalShare = teamMembers.reduce((sum, m) => sum + m.feeShare, 0);
         for (const member of teamMembers) {
+          const memberReg = registrationByPlayerId.get(member.userId);
+          if (!memberReg || memberReg.disqualified || memberReg.paymentStatus === "UNPAID") continue;
           const proportion = totalShare > 0 ? member.feeShare / totalShare : 1 / teamMembers.length;
           const memberAmount = Math.floor(placementAmount * proportion);
           if (memberAmount <= 0) continue;
@@ -624,8 +700,6 @@ export async function reviewSubmission(params: {
           },
         });
       }
-
-      await tx.match.update({ where: { id: match.id }, data: { status: "COMPLETED" } });
     }
 
     await writeAudit(tx, {

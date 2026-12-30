@@ -26,6 +26,8 @@ export function CountdownTimer({
   const [remaining, setRemaining] = useState<number | null>(null);
 
   useEffect(() => {
+    // Deliberate: shows the real value right after mount instead of a second later.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setRemaining(targetMs - Date.now());
     const interval = setInterval(() => {
       const next = targetMs - Date.now();

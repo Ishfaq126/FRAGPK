@@ -52,6 +52,11 @@ export async function requirePageRole(roles: Role[]): Promise<CurrentUser> {
   return user;
 }
 
+/** For Route Handlers open to every role — still rejects signed-out and banned accounts. */
+export function requireApiUser() {
+  return requireRole(["PLAYER", "FREELANCER", "ADMIN"]);
+}
+
 /**
  * For Route Handlers: returns a ready-to-return NextResponse on failure
  * instead of throwing, so handlers stay simple:

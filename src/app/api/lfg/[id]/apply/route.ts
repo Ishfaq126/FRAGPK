@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth/dal";
+import { requireApiUser } from "@/lib/auth/dal";
 import { applyToLfgPost, LfgActionError } from "@/lib/lfg";
 
 export async function POST(_request: Request, ctx: RouteContext<"/api/lfg/[id]/apply">) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const { user } = auth;
 
   const { id } = await ctx.params;
 

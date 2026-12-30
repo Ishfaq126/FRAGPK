@@ -35,7 +35,7 @@ export default async function ModeratorMatchDetailPage({
 
   const slaDeadline = computeSlaDeadline(match);
   const canSetCredentials = ["CLAIMED", "CREDENTIALS_SET", "LIVE"].includes(match.status);
-  const canSubmit = ["CREDENTIALS_SET", "LIVE"].includes(match.status) && !submission;
+  const canSubmit = ["CREDENTIALS_SET", "LIVE"].includes(match.status);
   const canDisqualify = !["COMPLETED", "CANCELLED"].includes(match.status);
   const eligibleRegistrations = registrations.filter((r) => !r.disqualified);
 

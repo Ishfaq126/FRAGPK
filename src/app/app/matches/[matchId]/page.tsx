@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/dal";
 import { prisma } from "@/lib/prisma";
-import { getMatchCredentials } from "@/lib/matches";
+import { countEntrants, getMatchCredentials } from "@/lib/matches";
 import { getOrCreateMatchChannel } from "@/lib/chat";
 import { AngledCard } from "@/components/shared/AngledCard";
 import { Badge } from "@/components/ui/badge";
@@ -26,11 +26,12 @@ export default async function MatchDetailPage({
   const match = await prisma.match.findUnique({ where: { id: matchId } });
   if (!match) notFound();
 
-  const [registration, credentials] = await Promise.all([
+  const [registration, credentials, entrants] = await Promise.all([
     prisma.matchRegistration.findUnique({
       where: { matchId_playerId: { matchId, playerId: user.id } },
     }),
     getMatchCredentials(matchId, user.id),
+    countEntrants(prisma, matchId),
   ]);
 
   const now = new Date();
@@ -57,6 +58,7 @@ export default async function MatchDetailPage({
           <Stat label="Entry Fee" value={formatPKR(match.entryFeePerPlayer)} tone="gold" />
           <Stat label="Prize Pool" value={formatPKR(match.prizePool)} tone="win" />
           <Stat label="Kill Reward" value={`${formatPKR(match.killRewardPerKill)}/kill`} tone="win" />
+          <Stat label="Entrants" value={`${entrants} / ${match.maxTeams}`} />
           <Stat label="Start Time" value={formatDateTime(match.startTime)} />
           <Stat label="Check-in Opens" value={formatDateTime(match.checkInOpensAt)} />
         </div>
@@ -86,7 +88,7 @@ export default async function MatchDetailPage({
         {!registration && (
           <p className="mt-2 text-xs text-muted-foreground">
             Make sure your PUBG UID, IGN, level, and rank are accurate before joining — a mismatch
-            found in the room gets you kicked, and any reward you'd have earned is withheld.
+            found in the room gets you kicked, and any reward you&apos;d have earned is withheld.
           </p>
         )}
       </AngledCard>

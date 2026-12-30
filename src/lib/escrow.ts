@@ -170,6 +170,27 @@ export async function reviewDeposit(params: {
     }
 
     const record = await tx.transaction.findUniqueOrThrow({ where: { id: params.transactionId } });
+
+    if (params.decision === "APPROVED" && record.trxIdReference) {
+      // One gateway receipt = one credit. The lock serializes approvals of
+      // the same TRX ID so two admins can't both pass the check below.
+      const trxId = record.trxIdReference;
+      const lockKey = `deposit:${record.paymentGateway}:${trxId.toLowerCase()}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      const alreadyCredited = await tx.transaction.findFirst({
+        where: {
+          id: { not: record.id },
+          type: "DEPOSIT",
+          status: "APPROVED",
+          paymentGateway: record.paymentGateway,
+          trxIdReference: { equals: trxId, mode: "insensitive" },
+        },
+      });
+      if (alreadyCredited) {
+        throw new Error("This TRX ID has already been credited on another deposit");
+      }
+    }
+
     const walletBefore = await tx.wallet.findUniqueOrThrow({ where: { userId: record.userId } });
 
     if (params.decision === "APPROVED") {

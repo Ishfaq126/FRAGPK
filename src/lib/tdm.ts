@@ -7,6 +7,7 @@ import {
   creditReal,
   writeAudit,
 } from "@/lib/escrow";
+import { isReusableSquad, snapshotTeamForEntry } from "@/lib/teams";
 import type { Prisma } from "@/generated/prisma/client";
 import { TDM_PLATFORM_FEE_RATE, TDM_ESTIMATED_DURATION_MIN, RESULT_SUBMISSION_SLA_MIN } from "@/lib/pricing";
 
@@ -29,11 +30,11 @@ async function ensureSoloTeam(tx: Tx, userId: string) {
 }
 
 /**
- * Reuses an existing squad (formed via "My Squads" or the LFG board) as one
- * side of a 2v2/4v4 challenge — only the captain can commit their squad, and
+ * Enters a copy of an existing squad (formed via "My Squads" or the LFG board)
+ * as one side of a 2v2/4v4 challenge — only the captain can commit their squad, and
  * its member count must exactly match the challenge's declared team size.
  */
-async function useExistingTeamForEntry(
+async function enterExistingTeam(
   tx: Tx,
   userId: string,
   teamSize: "ONE_V_ONE" | "TWO_V_TWO" | "FOUR_V_FOUR",
@@ -44,12 +45,13 @@ async function useExistingTeamForEntry(
   if (team.captainId !== userId) {
     throw new TdmActionError("Only the squad captain can enter it into a challenge");
   }
+  if (!isReusableSquad(team)) throw new TdmActionError("This squad is already locked into an entry");
   if (team.members.length !== requiredSize) {
     throw new TdmActionError(
       `This challenge needs exactly ${requiredSize} player(s) — your squad has ${team.members.length}`
     );
   }
-  return team;
+  return snapshotTeamForEntry(tx, team, { context: "TDM_SIDE" });
 }
 
 async function resolveTeamForEntry(
@@ -58,7 +60,7 @@ async function resolveTeamForEntry(
   teamSize: "ONE_V_ONE" | "TWO_V_TWO" | "FOUR_V_FOUR",
   teamId: string | undefined
 ) {
-  if (teamId) return useExistingTeamForEntry(tx, userId, teamSize, teamId);
+  if (teamId) return enterExistingTeam(tx, userId, teamSize, teamId);
   if (TDM_TEAM_CAPACITY[teamSize] !== 1) {
     throw new TdmActionError(`Select a squad with exactly ${TDM_TEAM_CAPACITY[teamSize]} players for this challenge`);
   }
@@ -143,6 +145,10 @@ export async function acceptChallenge(challengeId: string, accepterId: string, t
     }
 
     const team = await resolveTeamForEntry(tx, accepterId, challenge.teamSize, teamId);
+    const overlap = await tx.teamMember.findFirst({
+      where: { teamId: challenge.creatorTeamId, userId: { in: team.members.map((m) => m.userId) } },
+    });
+    if (overlap) throw new TdmActionError("A player can't be on both sides of a challenge");
     await escrowTeamWager(tx, team, challenge.wagerAmount);
 
     return tx.tdmChallenge.update({
@@ -211,8 +217,10 @@ export async function setTdmCredentials(params: {
     ? new Date(roomSetAt.getTime() + (TDM_ESTIMATED_DURATION_MIN + RESULT_SUBMISSION_SLA_MIN) * 60_000)
     : challenge.slaDeadlineAt!;
 
-  return prisma.tdmChallenge.update({
-    where: { id: params.challengeId },
+  // Conditional on the status read above: an unconditional write could drag a
+  // challenge that was submitted or paid out meanwhile back to ROOM_SET.
+  const result = await prisma.tdmChallenge.updateMany({
+    where: { id: params.challengeId, status: challenge.status },
     data: {
       roomId: params.roomId,
       roomPassword: params.roomPassword,
@@ -221,6 +229,10 @@ export async function setTdmCredentials(params: {
       slaDeadlineAt,
     },
   });
+  if (result.count === 0) {
+    throw new TdmActionError("This challenge was just updated — refresh and try again");
+  }
+  return prisma.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
 }
 
 export async function submitTdmResult(params: {
@@ -241,8 +253,8 @@ export async function submitTdmResult(params: {
     throw new TdmActionError("Winner must be one of the two participating teams");
   }
 
-  return prisma.tdmChallenge.update({
-    where: { id: params.challengeId },
+  const result = await prisma.tdmChallenge.updateMany({
+    where: { id: params.challengeId, status: "ROOM_SET" },
     data: {
       proposedWinnerTeamId: params.winnerTeamId,
       proofUrl: params.proofUrl,
@@ -251,6 +263,10 @@ export async function submitTdmResult(params: {
       status: "PENDING_REVIEW",
     },
   });
+  if (result.count === 0) {
+    throw new TdmActionError("This challenge is not ready for a result submission");
+  }
+  return prisma.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
 }
 
 /** Admin approves the freelancer's proposed winner (triggers payout) or rejects it (opens a dispute for manual resolution). */
@@ -378,17 +394,25 @@ async function payoutTdmChallenge(
 export async function raiseDispute(params: { challengeId: string; raisedById: string; reason: string }) {
   return prisma.$transaction(async (tx) => {
     const challenge = await tx.tdmChallenge.findUniqueOrThrow({ where: { id: params.challengeId } });
-    if (!["ROOM_SET", "PENDING_REVIEW"].includes(challenge.status)) {
-      throw new TdmActionError("This challenge is not in a disputable state");
-    }
     if (!(await isChallengeParticipant(tx, challenge, params.raisedById))) {
       throw new TdmActionError("You are not part of this challenge");
+    }
+
+    // Atomic claim: if an admin approves the result at the same moment, the
+    // challenge must stay COMPLETED. Reopening a paid challenge as DISPUTED
+    // would let resolveDispute pay it out a second time.
+    const claim = await tx.tdmChallenge.updateMany({
+      where: { id: challenge.id, status: { in: ["ROOM_SET", "PENDING_REVIEW"] } },
+      data: { status: "DISPUTED" },
+    });
+    if (claim.count === 0) {
+      throw new TdmActionError("This challenge is not in a disputable state");
     }
 
     await tx.tdmDispute.create({
       data: { tdmChallengeId: challenge.id, raisedById: params.raisedById, reason: params.reason },
     });
-    return tx.tdmChallenge.update({ where: { id: challenge.id }, data: { status: "DISPUTED" } });
+    return tx.tdmChallenge.findUniqueOrThrow({ where: { id: challenge.id } });
   });
 }
 

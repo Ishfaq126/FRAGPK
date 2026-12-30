@@ -12,7 +12,9 @@ import { supabase } from "@/lib/supabase/client";
  */
 export function useRealtimeChannel(topic: string, onEvent: (event: string, payload: unknown) => void) {
   const onEventRef = useRef(onEvent);
-  onEventRef.current = onEvent;
+  useEffect(() => {
+    onEventRef.current = onEvent;
+  });
 
   useEffect(() => {
     const channel = supabase
