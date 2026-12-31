@@ -65,3 +65,14 @@ npm test
 The `Dockerfile` builds a production image and applies pending migrations on
 start. Pass `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` as
 build arguments, and the other variables at runtime.
+
+## License
+
+Copyright (C) 2026 Ishfaq126
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE)
+(`AGPL-3.0-only`). If you run a modified version as a network service, you must
+offer its source code to its users.
+
+The Prisma agent skills in `.agents`, `.claude` and `.windsurf` are third-party
+files under the MIT license.
